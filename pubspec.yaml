@@ -1,0 +1,43 @@
+name: cardmaker
+description: "Collectible digital business cards."
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.14.3
+
+dependencies:
+  card_core:
+    path: packages/card_core
+  card_engine:
+    path: packages/card_engine
+  flutter:
+    sdk: flutter
+  material_ui: ^1.1.0
+  google_fonts: ^9.0.0
+  file_selector: ^1.1.0
+  sensors_plus: ^7.1.1
+  qr: ^4.0.1
+  path_provider: ^2.1.7
+  web: ^1.1.2
+  signals_flutter: ^7.1.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  shaders:
+    - assets/shaders/card_finish.frag
+  assets:
+    - assets/fonts/Roboto_LICENSE.txt
+  fonts:
+    - family: Studio Sans
+      fonts:
+        - asset: assets/fonts/Roboto-Regular.ttf
+        - asset: assets/fonts/Roboto-Bold.ttf
+          weight: 700
+        - asset: assets/fonts/Roboto-Black.ttf
+          weight: 900
