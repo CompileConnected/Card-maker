@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+const invalidEmailMessage = 'email must be a valid address.';
+
 class BusinessCard {
   final String id;
   final String name;
@@ -18,6 +20,9 @@ class BusinessCard {
     _requireNonBlank('name', this.name);
     _requireNonBlank('role', this.role);
     _requireNonBlank('email', this.email);
+    if (!_isValidEmail(this.email)) {
+      throw const FormatException(invalidEmailMessage);
+    }
   }
 }
 
@@ -62,4 +67,21 @@ void _requireNonBlank(String field, String value) {
   if (value.isEmpty) {
     throw FormatException('$field must not be blank.');
   }
+}
+
+bool _isValidEmail(String email) {
+  if (email.contains(RegExp(r'\s'))) return false;
+
+  final at = email.indexOf('@');
+  if (at <= 0 || at != email.lastIndexOf('@') || at == email.length - 1) {
+    return false;
+  }
+
+  final domain = email.substring(at + 1);
+  final local = email.substring(0, at);
+  final labels = domain.split('.');
+  final localSegments = local.split('.');
+  return localSegments.every((segment) => segment.isNotEmpty) &&
+      labels.length >= 2 &&
+      labels.every((label) => label.isNotEmpty);
 }
