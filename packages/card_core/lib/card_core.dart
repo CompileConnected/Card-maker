@@ -1,3 +1,5 @@
+export 'vcard.dart';
+
 import 'dart:convert';
 
 const invalidEmailMessage = 'email must be a valid address.';
