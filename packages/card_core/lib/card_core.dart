@@ -1,3 +1,4 @@
+export 'design.dart';
 export 'vcard.dart';
 
 import 'dart:convert';
