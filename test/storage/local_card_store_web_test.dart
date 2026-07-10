@@ -1,0 +1,43 @@
+@TestOn('browser')
+library;
+
+import 'dart:js_interop';
+import 'dart:js_interop_unsafe';
+
+import 'package:cardmaker/storage/local_card_store.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:web/web.dart';
+
+void main() {
+  test(
+    'an aborted IndexedDB write preserves the prior record and allows retry',
+    () async {
+      final store = createLocalCardStore();
+      await store.write('previous');
+      const additional = '0123456789abcdef0123456789abcdef';
+      await store.write('separate', key: additional);
+      final constructor = globalContext['IDBObjectStore'] as JSObject;
+      final prototype = constructor['prototype'] as JSObject;
+      final put = prototype['put'] as JSFunction;
+      prototype['put'] =
+          ((IDBObjectStore objectStore, JSAny? value, JSAny? key) {
+            final request = put.callAsFunction(objectStore, value, key);
+            objectStore.transaction.abort();
+            return request;
+          }).toJSCaptureThis;
+      try {
+        await expectLater(store.write('aborted'), throwsStateError);
+      } finally {
+        prototype['put'] = put;
+      }
+      final afterAbort = await store.readAll();
+      expect(afterAbort, {legacyCardKey: 'previous', additional: 'separate'});
+      expect(afterAbort.keys.toList(), [legacyCardKey, additional]);
+      await store.write('retried');
+      expect(await createLocalCardStore().readAll(), {
+        legacyCardKey: 'retried',
+        additional: 'separate',
+      });
+    },
+  );
+}

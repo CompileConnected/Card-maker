@@ -1,4 +1,5 @@
 export 'design.dart';
+export 'design_snapshot.dart';
 export 'vcard.dart';
 
 import 'dart:convert';
