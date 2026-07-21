@@ -52,6 +52,7 @@ class CardMaker extends StatelessWidget {
 
 enum _View {
   edit('Edit'),
+  twoD('2D'),
   preview('3D'),
   grid('3D Grid');
 
@@ -451,7 +452,7 @@ class _CardSessionState extends State<_CardSession> {
     setState(() {
       _view = next;
       _request++;
-      if (next == _View.edit) _motion = null;
+      if (next == _View.edit || next == _View.twoD) _motion = null;
     });
   }
 
@@ -689,7 +690,7 @@ class _CardSessionState extends State<_CardSession> {
                     ),
                     child: const Text('Save'),
                   ),
-                ] else if (phone && !reduced)
+                ] else if (phone && !reduced && _view != _View.twoD)
                   IconButton(
                     tooltip: _motion == null
                         ? 'Enable phone motion'
@@ -782,6 +783,21 @@ class _CardSessionState extends State<_CardSession> {
                         ),
                       ),
                     )
+                  : _view == _View.twoD
+                  ? _Card2DView(
+                      cardSize: Size(_design.width, _design.height),
+                      face: CardFace(
+                        design: _design,
+                        images: images,
+                        side: _side,
+                        finish: _design.edition == CardEdition.foil
+                            ? const CardFinishSurface(
+                                finish: CardFinish.static,
+                                phase: 0,
+                              )
+                            : null,
+                      ),
+                    )
                   : HangingPreview(
                       grid: _view == _View.grid,
                       cardSize: Size(_design.width, _design.height),
@@ -815,6 +831,43 @@ class _CardSessionState extends State<_CardSession> {
       ),
     );
   }
+}
+
+class _Card2DView extends StatelessWidget {
+  const _Card2DView({required this.cardSize, required this.face});
+
+  final Size cardSize;
+  final Widget face;
+
+  @override
+  Widget build(BuildContext context) => ColoredBox(
+    color: Colors.white,
+    child: LayoutBuilder(
+      builder: (context, constraints) {
+        const padding = 24.0;
+        final availableWidth = math.max(
+          0.0,
+          constraints.maxWidth - padding * 2,
+        );
+        final availableHeight = math.max(
+          0.0,
+          constraints.maxHeight - padding * 2,
+        );
+        final scale = math.min(
+          availableWidth / cardSize.width,
+          availableHeight / cardSize.height,
+        );
+        return Center(
+          child: SizedBox(
+            key: const Key('read-only-2d-card'),
+            width: cardSize.width * scale,
+            height: cardSize.height * scale,
+            child: FittedBox(fit: BoxFit.contain, child: face),
+          ),
+        );
+      },
+    ),
+  );
 }
 
 class _EditionPicker extends StatelessWidget {
