@@ -1,8 +1,11 @@
+import 'dart:math' as math;
+
 import 'package:card_core/design.dart';
 import 'package:card_core/design_snapshot.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../card_face.dart';
+import '../preview/card_finish.dart';
 import 'card_collection.dart';
 
 typedef NewProjectResult = ({
@@ -901,6 +904,8 @@ class _CardCollectionDialog extends StatelessWidget {
                   ),
                 ],
                 const SizedBox(height: 8),
+                Center(child: _thumbnail(context, card)),
+                const SizedBox(height: 8),
                 Text('$orientation · $savedLabel'),
                 if (unreadable) const Text('Unreadable card · open to recover'),
               ],
@@ -910,6 +915,74 @@ class _CardCollectionDialog extends StatelessWidget {
       ),
     );
   }
+
+  Widget _thumbnail(BuildContext context, SavedCardEntry card) {
+    final design = card.design;
+    if (design == null || card.isCorrupt) {
+      return _thumbnailFallback(context, 'Unreadable card');
+    }
+    final imageLayers = design
+        .layersFor(CardSide.front)
+        .where((layer) => layer.kind == LayerKind.image);
+    final missingImage = imageLayers.any(
+      (layer) =>
+          layer.imageId == null || !card.images.containsKey(layer.imageId),
+    );
+    final ratio = design.dimensions.widthMm / design.dimensions.heightMm;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = math.min(156.0, constraints.maxWidth);
+        final height = math.min(156.0, width / ratio);
+        final fitWidth = math.min(width, height * ratio);
+        return SizedBox(
+          width: fitWidth,
+          height: fitWidth / ratio,
+          child: missingImage
+              ? _thumbnailFallback(context, 'Image unavailable')
+              : IgnorePointer(
+                  child: ExcludeSemantics(
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: FittedBox(
+                        fit: BoxFit.fill,
+                        child: SizedBox(
+                          width: design.width,
+                          height: design.height,
+                          child: CardFace(
+                            key: ValueKey('saved-thumbnail-${card.key}'),
+                            design: design,
+                            side: CardSide.front,
+                            finish: design.edition == CardEdition.foil
+                                ? const CardFinishSurface(
+                                    finish: CardFinish.static,
+                                    phase: 0,
+                                  )
+                                : null,
+                            images: card.images.map(
+                              (id, bytes) => MapEntry(id, MemoryImage(bytes)),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+        );
+      },
+    );
+  }
+
+  Widget _thumbnailFallback(BuildContext context, String label) => Container(
+    constraints: const BoxConstraints(minWidth: 140, minHeight: 86),
+    alignment: Alignment.center,
+    decoration: BoxDecoration(
+      color: Theme.of(context).colorScheme.surfaceContainerHighest,
+      borderRadius: BorderRadius.circular(8),
+      border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),
+    ),
+    padding: const EdgeInsets.all(12),
+    child: Text(label, textAlign: TextAlign.center),
+  );
 }
 
 String _formatSavedAt(DateTime value) {
