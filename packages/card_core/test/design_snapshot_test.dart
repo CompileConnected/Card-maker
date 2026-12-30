@@ -739,4 +739,186 @@ void main() {
       ),
     );
   });
+
+  test('suggested duplicate project names normalize the source name', () {
+    expect(suggestedDuplicateProjectName('  Project  '), 'Copy of Project');
+    expect(
+      () => suggestedDuplicateProjectName(' \t\n '),
+      throwsFormatException,
+    );
+  });
+
+  test('duplicate copies design, QR behavior, and independent image bytes', () {
+    final inputBytes = Uint8List.fromList([4, 8, 15, 16, 23, 42]);
+    final sourceDesign = CardDesign(
+      [
+        ...design.layers,
+        const CardLayer(
+          id: 'contact-qr',
+          kind: LayerKind.qr,
+          x: 80,
+          y: 180,
+          width: 96,
+          height: 96,
+          qrMode: QrContentMode.contact,
+        ),
+        const CardLayer(
+          id: 'custom-text-qr',
+          kind: LayerKind.qr,
+          x: 200,
+          y: 180,
+          width: 96,
+          height: 96,
+          qrText: 'Keep this exact text 🌸',
+        ),
+      ],
+      backLayers: const [
+        CardLayer(
+          id: 'custom-url-qr',
+          kind: LayerKind.qr,
+          x: 20,
+          y: 20,
+          width: 96,
+          height: 96,
+          qrText: 'https://example.com/card?ref=original',
+        ),
+      ],
+      contactId: design.contactId,
+      edition: CardEdition.foil,
+      dimensions: CardDimensions(90, 50),
+      frontColor: 0xff123456,
+      backColor: 0xffabcdef,
+    );
+    final source = DesignSnapshot(
+      design: sourceDesign,
+      images: {'portrait-01': inputBytes},
+      projectName: 'Original project',
+      savedAt: DateTime.utc(2026, 12, 29),
+    );
+    final duplicate = source.duplicate(
+      contactId: 'new-contact-0002',
+      projectName: '  Copy of Original project  ',
+      savedAt: DateTime(2026, 12, 30, 12),
+    );
+
+    expect(duplicate.projectName, 'Copy of Original project');
+    expect(duplicate.savedAt, DateTime(2026, 12, 30, 12).toUtc());
+    expect(duplicate.design.contactId, 'new-contact-0002');
+    expect(duplicate.design.contact.name, source.design.contact.name);
+    expect(duplicate.design.contact.role, source.design.contact.role);
+    expect(duplicate.design.contact.email, source.design.contact.email);
+    expect(duplicate.design.edition, source.design.edition);
+    expect(duplicate.design.dimensions, source.design.dimensions);
+    expect(duplicate.design.frontColor, source.design.frontColor);
+    expect(duplicate.design.backColor, source.design.backColor);
+    expect(duplicate.design.layers, source.design.layers);
+    expect(duplicate.design.backLayers, source.design.backLayers);
+
+    final sourceContactQr = source.design.layers.singleWhere(
+      (layer) => layer.id == 'contact-qr',
+    );
+    final duplicateContactQr = duplicate.design.layers.singleWhere(
+      (layer) => layer.id == 'contact-qr',
+    );
+    final oldPayload = resolveQrPayload(sourceContactQr, source.design.contact);
+    final newPayload = resolveQrPayload(
+      duplicateContactQr,
+      duplicate.design.contact,
+    );
+    expect(oldPayload, contains(source.design.contactId));
+    expect(newPayload, contains('new-contact-0002'));
+    expect(newPayload, isNot(oldPayload));
+    for (final id in ['custom-text-qr']) {
+      expect(
+        duplicate.design.layers.singleWhere((layer) => layer.id == id).qrText,
+        source.design.layers.singleWhere((layer) => layer.id == id).qrText,
+      );
+    }
+    expect(
+      duplicate.design.backLayers.single.qrText,
+      source.design.backLayers.single.qrText,
+    );
+
+    // Construction and duplication own separate buffers from the caller input.
+    inputBytes[0] = 99;
+    expect(source.images['portrait-01']![0], 4);
+    expect(duplicate.images['portrait-01']![0], 4);
+    expect(
+      identical(source.images['portrait-01'], duplicate.images['portrait-01']),
+      isFalse,
+    );
+    expect(
+      () => duplicate.images['portrait-01']![0] = 77,
+      throwsUnsupportedError,
+    );
+
+    final changedDesign = duplicate.design.copyWith(
+      layers: [
+        for (var index = 0; index < duplicate.design.layers.length; index++)
+          if (index == 0)
+            duplicate.design.layers[index].copyWith(text: 'Edited copy')
+          else
+            duplicate.design.layers[index],
+      ],
+    );
+    final editedDuplicate = DesignSnapshot(
+      design: changedDesign,
+      images: duplicate.images,
+      projectName: 'Edited name',
+    );
+    expect(editedDuplicate.design.layers.first.text, 'Edited copy');
+    expect(editedDuplicate.projectName, 'Edited name');
+    expect(source.design.layers.first.text, design.layers.first.text);
+    expect(source.projectName, 'Original project');
+  });
+
+  test('duplicate rejects a blank project name', () {
+    final snapshot = DesignSnapshot(
+      design: design,
+      images: {'portrait-01': bytes},
+    );
+    expect(
+      () => snapshot.duplicate(contactId: 'copy', projectName: ' \t\n '),
+      throwsFormatException,
+    );
+  });
+
+  test('duplicated snapshot round trips all v4 fields', () {
+    final source = DesignSnapshot(
+      design: design.copyWith(
+        backLayers: const [
+          CardLayer(
+            id: 'back-caption',
+            kind: LayerKind.text,
+            x: 10,
+            y: 10,
+            width: 100,
+            height: 30,
+            text: 'Back face',
+          ),
+        ],
+        edition: CardEdition.foil,
+        dimensions: CardDimensions(88, 55),
+        frontColor: 0xff224466,
+        backColor: 0xff6688aa,
+      ),
+      images: {'portrait-01': bytes},
+      projectName: 'Source',
+    );
+    final duplicate = source.duplicate(
+      contactId: 'copy-0003',
+      projectName: 'Copy of Source',
+      savedAt: DateTime(2026, 12, 30, 9),
+    );
+    final decoded = DesignSnapshot.decode(duplicate.encode());
+
+    expect(decoded.projectName, duplicate.projectName);
+    expect(decoded.savedAt, DateTime(2026, 12, 30, 9).toUtc());
+    expect(decoded.design, duplicate.design);
+    expect(decoded.images['portrait-01'], orderedEquals(bytes));
+    expect(
+      (jsonDecode(duplicate.encode()) as Map<String, dynamic>)['version'],
+      4,
+    );
+  });
 }

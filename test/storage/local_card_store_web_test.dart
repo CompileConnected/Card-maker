@@ -10,6 +10,33 @@ import 'package:web/web.dart';
 
 void main() {
   test(
+    'delete removes one IndexedDB record and persists across reopening',
+    () async {
+      final store = createLocalCardStore();
+      const removed = '0123456789abcdef0123456789abcdef';
+      const retained = 'fedcba9876543210fedcba9876543210';
+      await store.write('legacy');
+      await store.write('remove me', key: removed);
+      await store.write('keep me', key: retained);
+
+      await store.delete(removed);
+
+      expect(await createLocalCardStore().readAll(), {
+        legacyCardKey: 'legacy',
+        retained: 'keep me',
+      });
+      await store.delete(legacyCardKey);
+      expect(await createLocalCardStore().readAll(), {retained: 'keep me'});
+
+      const missing = 'abcdef0123456789abcdef0123456789';
+      await store.delete(missing);
+      expect(await createLocalCardStore().readAll(), {retained: 'keep me'});
+      await store.delete(retained);
+      expect(await createLocalCardStore().readAll(), isEmpty);
+    },
+  );
+
+  test(
     'an aborted IndexedDB write preserves the prior record and allows retry',
     () async {
       final store = createLocalCardStore();

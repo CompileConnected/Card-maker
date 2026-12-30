@@ -11,6 +11,12 @@ abstract interface class CardStore {
 
   /// Atomically replaces one record.
   Future<void> write(String snapshot, {String key = legacyCardKey});
+
+  /// Removes only the record stored under [key], including [legacyCardKey].
+  ///
+  /// Validates [key] with [isCardStorageKey]. This is a no-op if the record is
+  /// already absent.
+  Future<void> delete(String key);
 }
 
 const String legacyCardKey = 'current';

@@ -1,8 +1,8 @@
 import 'dart:typed_data';
 import 'dart:ui' show Tristate;
 
-import 'package:card_core/design.dart';
 import 'package:cardmaker/card_face.dart';
+import 'package:card_core/design.dart';
 import 'package:cardmaker/collection/card_collection.dart';
 import 'package:cardmaker/collection/card_collection_picker.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
@@ -16,6 +16,11 @@ Widget _host({
   ValueChanged<String>? onSelected,
   VoidCallback? onCreate,
   ValueChanged<NewProjectResult>? onCreateProject,
+  List<SavedCardEntry> Function()? savedCardsProvider,
+  Future<void> Function(String, String)? onRename,
+  Future<String> Function(String, String)? onDuplicate,
+  Future<void> Function(String)? onDelete,
+  Future<bool> Function(String)? onPrepareActiveManagement,
   TextScaler textScaler = TextScaler.noScaling,
 }) => MaterialApp(
   builder: (context, child) => MediaQuery(
@@ -31,6 +36,11 @@ Widget _host({
         onSelected: onSelected,
         onCreate: onCreate,
         onCreateProject: onCreateProject,
+        savedCardsProvider: savedCardsProvider,
+        onRename: onRename,
+        onDuplicate: onDuplicate,
+        onDelete: onDelete,
+        onPrepareActiveManagement: onPrepareActiveManagement,
       ),
     ),
   ),
@@ -78,6 +88,8 @@ void main() {
           .isSelected,
       Tristate.isTrue,
     );
+    await tester.ensureVisible(find.byKey(const ValueKey('saved-card-two')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('saved-card-two')));
     await tester.pumpAndSettle();
     expect(selected, 'two');
@@ -400,6 +412,345 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Horizontal Card'));
     await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+  testWidgets(
+    'search trims and matches case insensitively while preserving order',
+    (tester) async {
+      await tester.pumpWidget(
+        _host(
+          savedCards: const [
+            SavedCardEntry(
+              key: 'one',
+              projectName: 'North Studio',
+              orientation: CardOrientation.horizontal,
+              savedAt: null,
+            ),
+            SavedCardEntry(
+              key: 'two',
+              projectName: 'South House',
+              orientation: CardOrientation.horizontal,
+              savedAt: null,
+            ),
+            SavedCardEntry(
+              key: 'three',
+              projectName: 'Another North',
+              orientation: CardOrientation.horizontal,
+              savedAt: null,
+            ),
+          ],
+          onSelected: (_) {},
+        ),
+      );
+      await tester.tap(find.byTooltip('Cards'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('project-search')),
+        '  NORTH  ',
+      );
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('saved-card-three')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('North Studio'), findsOneWidget);
+      expect(find.text('Another North'), findsOneWidget);
+      expect(find.text('South House'), findsNothing);
+      await tester.tap(find.byTooltip('Clear search').first);
+      await tester.pumpAndSettle();
+      expect(find.text('South House'), findsOneWidget);
+      await tester.enterText(
+        find.byKey(const ValueKey('project-search')),
+        '  NORTH  ',
+      );
+      await tester.pumpAndSettle();
+      final firstY = tester
+          .getTopLeft(find.byKey(const ValueKey('saved-card-one')))
+          .dy;
+      final thirdY = tester
+          .getTopLeft(find.byKey(const ValueKey('saved-card-three')))
+          .dy;
+      expect(firstY, lessThan(thirdY));
+      await tester.enterText(
+        find.byKey(const ValueKey('project-search')),
+        'absent',
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('No projects match "absent"'), findsOneWidget);
+      await tester.tap(find.text('Clear search'));
+      await tester.pumpAndSettle();
+      expect(find.text('South House'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'rename validates, retries a failed write, then refreshes the gallery',
+    (tester) async {
+      var attempts = 0;
+      var entries = <SavedCardEntry>[
+        SavedCardEntry(
+          key: 'same-key',
+          projectName: 'Original',
+          orientation: CardOrientation.horizontal,
+          savedAt: null,
+          design: CardDesign.sample(),
+        ),
+      ];
+      await tester.pumpWidget(
+        _host(
+          savedCards: entries,
+          savedCardsProvider: () => entries,
+          onRename: (key, name) async {
+            expect(key, 'same-key');
+            attempts++;
+            if (attempts == 1) throw StateError('temporary failure');
+            entries = [
+              SavedCardEntry(
+                key: key,
+                projectName: name,
+                orientation: CardOrientation.horizontal,
+                savedAt: null,
+              ),
+            ];
+          },
+        ),
+      );
+      await tester.tap(find.byTooltip('Cards'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Manage Original'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Rename'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).last, '   ');
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(find.text('Project name cannot be blank.'), findsOneWidget);
+      await tester.enterText(find.byType(TextField).last, 'Renamed');
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('temporary failure'), findsOneWidget);
+      await tester.tap(find.text('Retry'));
+      await tester.pumpAndSettle();
+      expect(find.text('Renamed'), findsOneWidget);
+      expect(attempts, 2);
+    },
+  );
+
+  testWidgets(
+    'duplicate passes exact key and shows suggested name; active delete stays in gallery',
+    (tester) async {
+      var entries = <SavedCardEntry>[
+        SavedCardEntry(
+          key: 'same-a',
+          projectName: 'Same name',
+          orientation: CardOrientation.horizontal,
+          savedAt: null,
+          design: CardDesign.sample(),
+        ),
+        SavedCardEntry(
+          key: 'same-b',
+          projectName: 'Same name',
+          orientation: CardOrientation.vertical,
+          savedAt: null,
+          design: CardDesign.sample(),
+        ),
+      ];
+      await tester.pumpWidget(
+        _host(
+          savedCards: entries,
+          savedCardsProvider: () => entries,
+          activeKey: 'same-b',
+          onDuplicate: (key, name) async {
+            expect(key, 'same-a');
+            expect(name, 'Copy of Same name');
+            entries = [
+              SavedCardEntry(
+                key: 'copy',
+                projectName: name,
+                orientation: CardOrientation.horizontal,
+                savedAt: DateTime.utc(2026),
+              ),
+              ...entries,
+            ];
+            return 'copy';
+          },
+          onDelete: (key) async {
+            expect(key, 'same-b');
+            entries = entries.where((entry) => entry.key != key).toList();
+          },
+        ),
+      );
+      await tester.tap(find.byTooltip('Cards'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('saved-card-same-a')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Manage Same name').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Duplicate'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextField>(find.byType(TextField).last).controller!.text,
+        'Copy of Same name',
+      );
+      await tester.tap(find.text('Duplicate'));
+      await tester.pumpAndSettle();
+      expect(find.text('Copy of Same name'), findsOneWidget);
+      await tester.tap(find.byTooltip('Manage Same name').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete'));
+      await tester.pumpAndSettle();
+      expect(find.text('Delete "Same name"?'), findsOneWidget);
+      expect(find.text('Unreadable card'), findsOneWidget);
+      await tester.tap(find.text('Delete').last);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('saved-card-same-b')), findsNothing);
+      expect(find.byKey(const ValueKey('saved-card-copy')), findsOneWidget);
+    },
+  );
+
+  testWidgets('active management can be blocked before opening its action', (
+    tester,
+  ) async {
+    var called = false;
+    await tester.pumpWidget(
+      _host(
+        savedCards: [
+          SavedCardEntry(
+            key: 'active',
+            projectName: 'Active',
+            orientation: CardOrientation.horizontal,
+            savedAt: null,
+            design: CardDesign.sample(),
+          ),
+        ],
+        activeKey: 'active',
+        onRename: (_, _) async {
+          called = true;
+        },
+        onPrepareActiveManagement: (_) async => false,
+      ),
+    );
+    await tester.tap(find.byTooltip('Cards'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byKey(const ValueKey('saved-card-active')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Manage Active'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Rename'));
+    await tester.pumpAndSettle();
+    expect(called, isFalse);
+    expect(find.text('Rename project'), findsNothing);
+  });
+  testWidgets(
+    'deleting the last project retries failures then shows empty state',
+    (tester) async {
+      var attempts = 0;
+      var entries = <SavedCardEntry>[
+        SavedCardEntry(
+          key: 'last',
+          projectName: 'Last project',
+          orientation: CardOrientation.horizontal,
+          savedAt: null,
+          design: CardDesign.sample(),
+        ),
+      ];
+      await tester.pumpWidget(
+        _host(
+          savedCards: entries,
+          savedCardsProvider: () => entries,
+          activeKey: 'last',
+          onCreate: () {},
+          onDelete: (key) async {
+            expect(key, 'last');
+            attempts++;
+            if (attempts == 1) throw StateError('delete failed');
+            entries = [];
+          },
+        ),
+      );
+      await tester.tap(find.byTooltip('Cards'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Manage Last project'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete').last);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('delete failed'), findsOneWidget);
+      await tester.tap(find.text('Retry'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('No saved cards yet. Create a project to get started.'),
+        findsOneWidget,
+      );
+      expect(find.text('New Project'), findsOneWidget);
+      expect(attempts, 2);
+    },
+  );
+
+  testWidgets('management dialogs fit at 320px with 1.8x text', (tester) async {
+    tester.view.physicalSize = const Size(320, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: const TextScaler.linear(1.8)),
+          child: child!,
+        ),
+        home: Scaffold(
+          body: CardCollectionButton(
+            cards: const {},
+            activeKey: 'narrow',
+            savedCards: [
+              SavedCardEntry(
+                key: 'narrow',
+                projectName: 'A particularly long professional project name',
+                orientation: CardOrientation.horizontal,
+                savedAt: DateTime.utc(2026),
+                design: CardDesign.sample(),
+              ),
+            ],
+            onSelected: null,
+            onCreate: null,
+            onRename: (_, _) async {},
+            onDelete: (_) async {},
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byTooltip('Cards'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(
+      find.byTooltip('Manage A particularly long professional project name'),
+    );
+    expect(tester.takeException(), isNull);
+    await tester.tap(
+      find.byTooltip('Manage A particularly long professional project name'),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Rename'));
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField).last, findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(
+      find.byTooltip('Manage A particularly long professional project name'),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Delete "A particularly long professional project name"?'),
+      findsOneWidget,
+    );
+    expect(find.text('Cancel'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

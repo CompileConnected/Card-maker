@@ -93,6 +93,24 @@ class ApplicationSupportCardStore implements CardStore {
       }
     });
   }
+
+  @override
+  Future<void> delete(String key) async {
+    _validateKey(key);
+    await _serialized(() async {
+      final directory = await _directoryProvider();
+      final destination = File.fromUri(
+        directory.uri.resolve(
+          key == legacyCardKey ? 'card.snapshot' : 'card-$key.snapshot',
+        ),
+      );
+      try {
+        await destination.delete();
+      } on FileSystemException {
+        if (destination.existsSync()) rethrow;
+      }
+    });
+  }
 }
 
 void _validateKey(String key) {

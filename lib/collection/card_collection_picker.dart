@@ -69,6 +69,11 @@ class CardCollectionButton extends StatefulWidget {
     required this.onCreate,
     this.savedCards,
     this.onCreateProject,
+    this.savedCardsProvider,
+    this.onRename,
+    this.onDuplicate,
+    this.onDelete,
+    this.onPrepareActiveManagement,
   });
 
   /// Kept for compatibility while callers migrate to [savedCards].
@@ -82,16 +87,24 @@ class CardCollectionButton extends StatefulWidget {
 
   /// Preferred callback, receives the selected project template.
   final ValueChanged<NewProjectResult>? onCreateProject;
+  final List<SavedCardEntry> Function()? savedCardsProvider;
+  final Future<void> Function(String key, String projectName)? onRename;
+  final Future<String> Function(String key, String projectName)? onDuplicate;
+  final Future<void> Function(String key)? onDelete;
+  final Future<bool> Function(String key)? onPrepareActiveManagement;
 
   @override
-  State<CardCollectionButton> createState() => _CardCollectionButtonState();
+  CardCollectionButtonState createState() => CardCollectionButtonState();
 }
 
-class _CardCollectionButtonState extends State<CardCollectionButton> {
-  Future<void> _openPicker() async {
+class CardCollectionButtonState extends State<CardCollectionButton> {
+  Future<void> openPicker() async {
     if (widget.onSelected == null &&
         widget.onCreate == null &&
-        widget.onCreateProject == null) {
+        widget.onCreateProject == null &&
+        widget.onRename == null &&
+        widget.onDuplicate == null &&
+        widget.onDelete == null) {
       return;
     }
     final entries =
@@ -112,6 +125,11 @@ class _CardCollectionButtonState extends State<CardCollectionButton> {
         activeKey: widget.activeKey,
         canSelect: widget.onSelected != null,
         canCreate: widget.onCreate != null || widget.onCreateProject != null,
+        savedCardsProvider: widget.savedCardsProvider,
+        onRename: widget.onRename,
+        onDuplicate: widget.onDuplicate,
+        onDelete: widget.onDelete,
+        onPrepareActiveManagement: widget.onPrepareActiveManagement,
       ),
     );
     if (!mounted || choice == null) return;
@@ -139,9 +157,12 @@ class _CardCollectionButtonState extends State<CardCollectionButton> {
     final onPressed =
         widget.onSelected == null &&
             widget.onCreate == null &&
-            widget.onCreateProject == null
+            widget.onCreateProject == null &&
+            widget.onRename == null &&
+            widget.onDuplicate == null &&
+            widget.onDelete == null
         ? null
-        : _openPicker;
+        : openPicker;
     return LayoutBuilder(
       builder: (context, constraints) {
         if (constraints.maxWidth < 128) {
@@ -756,25 +777,141 @@ class _ProjectSetup {
   final String projectName;
 }
 
-class _CardCollectionDialog extends StatelessWidget {
+enum _ManageAction { rename, duplicate, delete }
+
+class _CardCollectionDialog extends StatefulWidget {
   const _CardCollectionDialog({
     required this.savedCards,
     required this.activeKey,
     required this.canSelect,
     required this.canCreate,
+    this.savedCardsProvider,
+    this.onRename,
+    this.onDuplicate,
+    this.onDelete,
+    this.onPrepareActiveManagement,
   });
 
   final List<SavedCardEntry> savedCards;
   final String? activeKey;
   final bool canSelect;
   final bool canCreate;
+  final List<SavedCardEntry> Function()? savedCardsProvider;
+  final Future<void> Function(String key, String projectName)? onRename;
+  final Future<String> Function(String key, String projectName)? onDuplicate;
+  final Future<void> Function(String key)? onDelete;
+  final Future<bool> Function(String key)? onPrepareActiveManagement;
+
+  @override
+  State<_CardCollectionDialog> createState() => _CardCollectionDialogState();
+}
+
+class _CardCollectionDialogState extends State<_CardCollectionDialog> {
+  late List<SavedCardEntry> _cards = List.of(widget.savedCards);
+  String _query = '';
+
+  List<SavedCardEntry> get _filtered {
+    final query = _query.trim().toLowerCase();
+    return query.isEmpty
+        ? _cards
+        : _cards
+              .where((card) => card.projectName.toLowerCase().contains(query))
+              .toList();
+  }
+
+  Future<void> _manage(SavedCardEntry card, _ManageAction action) async {
+    if (card.key == widget.activeKey &&
+        widget.onPrepareActiveManagement != null) {
+      if (!await widget.onPrepareActiveManagement!(card.key)) return;
+    }
+    if (!mounted) return;
+    if (action == _ManageAction.rename && widget.onRename != null) {
+      String? submittedName;
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (context) => _ProjectNameDialog(
+          title: 'Rename project',
+          initialName: card.projectName,
+          actionLabel: 'Save',
+          onSubmit: (name) async {
+            await widget.onRename!(card.key, name);
+            submittedName = name;
+          },
+        ),
+      );
+      if (ok == true) {
+        final fresh = widget.savedCardsProvider?.call();
+        setState(() {
+          if (fresh != null) {
+            _cards = List.of(fresh);
+          } else {
+            final index = _cards.indexWhere((entry) => entry.key == card.key);
+            if (index >= 0) _cards[index] = _withName(card, submittedName!);
+          }
+        });
+      }
+    } else if (action == _ManageAction.duplicate &&
+        widget.onDuplicate != null) {
+      String? newKey;
+      String? submittedName;
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (context) => _ProjectNameDialog(
+          title: 'Duplicate project',
+          initialName: suggestedDuplicateProjectName(card.projectName),
+          actionLabel: 'Duplicate',
+          onSubmit: (name) async {
+            newKey = await widget.onDuplicate!(card.key, name);
+            submittedName = name;
+          },
+        ),
+      );
+      if (ok == true && newKey != null && submittedName != null) {
+        final fresh = widget.savedCardsProvider?.call();
+        setState(() {
+          if (fresh != null) {
+            _cards = List.of(fresh);
+          } else {
+            _cards.insert(
+              0,
+              SavedCardEntry(
+                key: newKey!,
+                projectName: submittedName!,
+                orientation: card.orientation,
+                savedAt: DateTime.now().toUtc(),
+                design: card.design,
+                images: card.images,
+              ),
+            );
+          }
+        });
+      }
+    } else if (action == _ManageAction.delete && widget.onDelete != null) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (context) => _DeleteProjectDialog(
+          projectName: card.projectName,
+          thumbnail: _thumbnail(context, card),
+          onDelete: () => widget.onDelete!(card.key),
+        ),
+      );
+      if (ok == true) {
+        final fresh = widget.savedCardsProvider?.call();
+        setState(
+          () => _cards = fresh == null
+              ? _cards.where((entry) => entry.key != card.key).toList()
+              : List.of(fresh),
+        );
+      }
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Dialog(
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 440, maxHeight: 560),
+        constraints: const BoxConstraints(maxWidth: 440, maxHeight: 700),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
           child: Column(
@@ -798,25 +935,55 @@ class _CardCollectionDialog extends StatelessWidget {
                 ],
               ),
               const Divider(height: 1),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(8, 8, 8, 4),
+                child: TextField(
+                  key: const ValueKey('project-search'),
+                  decoration: InputDecoration(
+                    labelText: 'Search projects',
+                    suffixIcon: _query.trim().isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: 'Clear search',
+                            icon: const Icon(Icons.clear),
+                            onPressed: () => setState(() => _query = ''),
+                          ),
+                  ),
+                  onChanged: (value) => setState(() => _query = value),
+                ),
+              ),
               Expanded(
-                child: savedCards.isEmpty
-                    ? Center(
+                child: _cards.isEmpty
+                    ? const Center(
                         child: Padding(
-                          padding: const EdgeInsets.all(16),
+                          padding: EdgeInsets.all(16),
                           child: Text(
                             'No saved cards yet. Create a project to get started.',
                             textAlign: TextAlign.center,
                           ),
                         ),
                       )
+                    : _filtered.isEmpty
+                    ? Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text('No projects match "${_query.trim()}"'),
+                            TextButton(
+                              onPressed: () => setState(() => _query = ''),
+                              child: const Text('Clear search'),
+                            ),
+                          ],
+                        ),
+                      )
                     : ListView.builder(
                         padding: const EdgeInsets.symmetric(vertical: 8),
-                        itemCount: savedCards.length,
+                        itemCount: _filtered.length,
                         itemBuilder: (context, index) =>
-                            _cardRow(context, savedCards[index]),
+                            _cardRow(context, _filtered[index]),
                       ),
               ),
-              if (canCreate) ...[
+              if (widget.canCreate) ...[
                 const Divider(height: 1),
                 Padding(
                   padding: const EdgeInsets.only(top: 6),
@@ -839,7 +1006,7 @@ class _CardCollectionDialog extends StatelessWidget {
   }
 
   Widget _cardRow(BuildContext context, SavedCardEntry card) {
-    final selected = card.key == activeKey;
+    final selected = card.key == widget.activeKey;
     final theme = Theme.of(context);
     final orientation = switch (card.orientation) {
       CardOrientation.horizontal => 'Horizontal',
@@ -865,7 +1032,7 @@ class _CardCollectionDialog extends StatelessWidget {
         color: selected ? const Color(0xffebf0fc) : theme.colorScheme.surface,
         clipBehavior: Clip.antiAlias,
         child: InkWell(
-          onTap: canSelect
+          onTap: widget.canSelect
               ? () => Navigator.of(context).pop(_PickerChoice.card(card.key))
               : null,
           child: Padding(
@@ -883,22 +1050,50 @@ class _CardCollectionDialog extends StatelessWidget {
                         style: theme.textTheme.titleMedium,
                       ),
                     ),
+                    if (widget.onRename != null ||
+                        widget.onDuplicate != null ||
+                        widget.onDelete != null)
+                      PopupMenuButton<_ManageAction>(
+                        tooltip: 'Manage ${card.projectName}',
+                        iconSize: 20,
+                        padding: EdgeInsets.zero,
+                        onSelected: (action) => _manage(card, action),
+                        itemBuilder: (context) => [
+                          if (widget.onRename != null)
+                            PopupMenuItem(
+                              value: _ManageAction.rename,
+                              enabled: !unreadable,
+                              child: const Text('Rename'),
+                            ),
+                          if (widget.onDuplicate != null)
+                            PopupMenuItem(
+                              value: _ManageAction.duplicate,
+                              enabled: !unreadable,
+                              child: const Text('Duplicate'),
+                            ),
+                          if (widget.onDelete != null)
+                            const PopupMenuItem(
+                              value: _ManageAction.delete,
+                              child: Text('Delete'),
+                            ),
+                        ],
+                      ),
                   ],
                 ),
                 if (selected) ...[
                   const SizedBox(height: 4),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
+                  Wrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 4,
                     children: [
                       Icon(
                         Icons.check_circle,
                         size: 16,
                         color: theme.colorScheme.primary,
                       ),
-                      const SizedBox(width: 4),
-                      Text(
+                      const Text(
                         'Active project',
-                        style: const TextStyle(color: Color(0xff000000)),
+                        style: TextStyle(color: Color(0xff000000)),
                       ),
                     ],
                   ),
@@ -984,6 +1179,190 @@ class _CardCollectionDialog extends StatelessWidget {
     child: Text(label, textAlign: TextAlign.center),
   );
 }
+
+class _ProjectNameDialog extends StatefulWidget {
+  const _ProjectNameDialog({
+    required this.title,
+    required this.initialName,
+    required this.actionLabel,
+    required this.onSubmit,
+  });
+  final String title;
+  final String initialName;
+  final String actionLabel;
+  final Future<void> Function(String name) onSubmit;
+  @override
+  State<_ProjectNameDialog> createState() => _ProjectNameDialogState();
+}
+
+class _ProjectNameDialogState extends State<_ProjectNameDialog> {
+  late final TextEditingController _controller = TextEditingController(
+    text: widget.initialName,
+  );
+  String? _error;
+  bool _retryable = false;
+  bool _busy = false;
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    String name;
+    try {
+      name = normalizeProjectName(_controller.text);
+    } on FormatException {
+      setState(() {
+        _error = 'Project name cannot be blank.';
+        _retryable = false;
+      });
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+      _retryable = false;
+    });
+    try {
+      await widget.onSubmit(name);
+      if (mounted) Navigator.of(context).pop(true);
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _error = error.toString();
+          _retryable = true;
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(widget.title),
+    content: TextField(
+      controller: _controller,
+      autofocus: true,
+      decoration: InputDecoration(labelText: 'Project name', errorText: _error),
+      onChanged: (_) {
+        if (_error != null) {
+          setState(() {
+            _error = null;
+            _retryable = false;
+          });
+        }
+      },
+      onSubmitted: (_) => _submit(),
+    ),
+    actions: [
+      TextButton(
+        onPressed: _busy ? null : () => Navigator.of(context).pop(false),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(
+        onPressed: _busy ? null : _submit,
+        child: Text(_retryable ? 'Retry' : widget.actionLabel),
+      ),
+    ],
+  );
+}
+
+class _DeleteProjectDialog extends StatefulWidget {
+  const _DeleteProjectDialog({
+    required this.projectName,
+    required this.thumbnail,
+    required this.onDelete,
+  });
+  final String projectName;
+  final Widget thumbnail;
+  final Future<void> Function() onDelete;
+  @override
+  State<_DeleteProjectDialog> createState() => _DeleteProjectDialogState();
+}
+
+class _DeleteProjectDialogState extends State<_DeleteProjectDialog> {
+  String? _error;
+  bool _busy = false;
+  Future<void> _delete() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await widget.onDelete();
+      if (mounted) Navigator.of(context).pop(true);
+    } catch (error) {
+      if (mounted) setState(() => _error = error.toString());
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Dialog(
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 360, maxHeight: 520),
+      child: SingleChildScrollView(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Delete project?',
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
+              const SizedBox(height: 12),
+              Text('Delete "${widget.projectName}"?'),
+              const SizedBox(height: 12),
+              Center(child: widget.thumbnail),
+              if (_error != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    _error!,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                ),
+              const SizedBox(height: 12),
+              Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 8,
+                children: [
+                  TextButton(
+                    onPressed: _busy
+                        ? null
+                        : () => Navigator.of(context).pop(false),
+                    child: const Text('Cancel'),
+                  ),
+                  FilledButton(
+                    onPressed: _busy ? null : _delete,
+                    child: Text(_error == null ? 'Delete' : 'Retry'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+SavedCardEntry _withName(SavedCardEntry card, String name) => SavedCardEntry(
+  key: card.key,
+  projectName: name,
+  orientation: card.orientation,
+  savedAt: card.savedAt,
+  design: card.design,
+  images: card.images,
+  isCorrupt: card.isCorrupt,
+);
 
 String _formatSavedAt(DateTime value) {
   final local = value.toLocal();

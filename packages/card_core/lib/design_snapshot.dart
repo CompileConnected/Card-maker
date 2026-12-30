@@ -14,6 +14,10 @@ String normalizeProjectName(String value) {
   return normalized;
 }
 
+/// Returns the default project name used when duplicating [projectName].
+String suggestedDuplicateProjectName(String projectName) =>
+    'Copy of ${normalizeProjectName(projectName)}';
+
 /// Maximum payload size accepted for one locally stored card image.
 const maxCardImageBytes = 8 * 1024 * 1024;
 const _maxEncodedImageLength = ((maxCardImageBytes + 2) ~/ 3) * 4;
@@ -44,6 +48,36 @@ class DesignSnapshot {
   }) : images = Map.unmodifiable(images) {
     _validateDesign(design, allowOversizedContactQr: true);
   }
+
+  /// Creates an independent copy with a new contact identity and project name.
+  ///
+  /// Contact QR layers resolve from the copied design's contact, while custom
+  /// QR payloads remain unchanged. Oversized contact QR payloads are retained
+  /// so a copied project can still be opened and repaired.
+  DesignSnapshot duplicate({
+    required String contactId,
+    required String projectName,
+    DateTime? savedAt,
+  }) {
+    final duplicatedDesign = design.copyWith(contactId: contactId);
+    return DesignSnapshot._decoded(
+      design: duplicatedDesign,
+      images: {
+        for (final entry in images.entries)
+          entry.key: Uint8List.fromList(entry.value).asUnmodifiableView(),
+      },
+      savedAt: savedAt?.toUtc(),
+      projectName: normalizeProjectName(projectName),
+    );
+  }
+
+  /// Returns a metadata-only copy while retaining decoded legacy content.
+  DesignSnapshot withProjectName(String value) => DesignSnapshot._decoded(
+    design: design,
+    images: images,
+    savedAt: savedAt,
+    projectName: normalizeProjectName(value),
+  );
 
   /// Decodes a v1, v2, v3 or v4 snapshot or throws [FormatException].
   static DesignSnapshot decode(String source) {
@@ -161,9 +195,16 @@ class DesignSnapshot {
     );
   }
 
-  /// Encodes this snapshot as canonical v4 JSON.
-  String encode({DateTime? savedAt}) {
-    _validateDesign(design);
+  /// Encodes this snapshot as canonical v4 JSON with strict editor validation.
+  String encode({DateTime? savedAt}) => _encode(savedAt: savedAt);
+
+  /// Re-persists an existing snapshot during saved-project management only.
+  /// Editor saves must use [encode], which rejects oversized QR payloads.
+  String encodeForManagement({DateTime? savedAt}) =>
+      _encode(savedAt: savedAt, allowOversizedContactQr: true);
+
+  String _encode({DateTime? savedAt, bool allowOversizedContactQr = false}) {
+    _validateDesign(design, allowOversizedContactQr: allowOversizedContactQr);
     return jsonEncode({
       'version': designSnapshotVersion,
       'projectName': normalizeProjectName(projectName),

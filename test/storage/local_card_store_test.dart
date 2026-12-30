@@ -115,4 +115,56 @@ void main() {
     }
     expect(await store.readAll(), isEmpty);
   });
+
+  test('deletes one non-legacy record and keeps other keys intact', () async {
+    final store = storeAt(root);
+    const first = '0123456789abcdef0123456789abcdef';
+    const second = 'fedcba9876543210fedcba9876543210';
+    await store.write('legacy', key: legacyCardKey);
+    await store.write('first', key: first);
+    await store.write('second', key: second);
+
+    await store.delete(first);
+
+    expect(await store.readAll(), {legacyCardKey: 'legacy', second: 'second'});
+  });
+
+  test('deletes the legacy record and keeps other keys intact', () async {
+    final store = storeAt(root);
+    const other = '0123456789abcdef0123456789abcdef';
+    await store.write('legacy');
+    await store.write('other', key: other);
+
+    await store.delete(legacyCardKey);
+
+    expect(await store.readAll(), {other: 'other'});
+  });
+
+  test('deleting a missing record is a no-op', () async {
+    const missing = '0123456789abcdef0123456789abcdef';
+
+    await storeAt(root).delete(missing);
+
+    expect(await storeAt(root).readAll(), isEmpty);
+  });
+
+  test('delete rejects unsafe keys before touching storage', () async {
+    final store = storeAt(root);
+    for (final key in ['../escape', 'A' * 32, 'short', '']) {
+      await expectLater(store.delete(key), throwsArgumentError);
+    }
+    expect(await store.readAll(), isEmpty);
+  });
+
+  test('deletion persists when reopening the store', () async {
+    const removed = '0123456789abcdef0123456789abcdef';
+    const retained = 'fedcba9876543210fedcba9876543210';
+    final original = storeAt(root);
+    await original.write('remove me', key: removed);
+    await original.write('keep me', key: retained);
+
+    await original.delete(removed);
+
+    expect(await storeAt(root).readAll(), {retained: 'keep me'});
+  });
 }

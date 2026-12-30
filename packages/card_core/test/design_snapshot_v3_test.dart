@@ -97,6 +97,38 @@ void main() {
     expect(() => snapshot.encode(), throwsArgumentError);
   });
 
+  test('management encoding preserves an already-decoded oversized QR', () {
+    final json = jsonDecode(
+      encoded(mode: QrContentMode.contact),
+    ) as Map<String, dynamic>;
+    final layers = json['layers'] as List;
+    (layers.singleWhere((layer) => (layer as Map)['kind'] == 'role')
+            as Map)['text'] =
+        'R' * 2400;
+    json['version'] = 3;
+    json.remove('projectName');
+
+    final source = DesignSnapshot.decode(jsonEncode(json));
+    final renamed = source.withProjectName('Renamed legacy');
+    expect(() => renamed.encode(), throwsArgumentError);
+
+    final persisted = DesignSnapshot.decode(
+      renamed.encodeForManagement(savedAt: source.savedAt),
+    );
+    expect(persisted.projectName, 'Renamed legacy');
+    expect(persisted.design.contactId, source.design.contactId);
+    expect(persisted.design.validateQrPayloads(), hasLength(1));
+
+    final copy = source.duplicate(
+      contactId: 'new-contact-id',
+      projectName: 'Copy of Oversized contact',
+    );
+    final persistedCopy = DesignSnapshot.decode(copy.encodeForManagement());
+    expect(persistedCopy.projectName, 'Copy of Oversized contact');
+    expect(persistedCopy.design.contactId, 'new-contact-id');
+    expect(persistedCopy.design.validateQrPayloads(), hasLength(1));
+  });
+
   test('rejects malformed color, time, QR mode, geometry and version', () {
     final valid = jsonDecode(encoded()) as Map<String, dynamic>;
     final mutations = <void Function(Map<String, dynamic>)>[

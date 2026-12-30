@@ -71,12 +71,26 @@ class Studio extends StatefulWidget {
 
 class _StudioState extends State<Studio> {
   late final CardCollection _collection;
-  final _collectionButton = GlobalKey();
+  final _collectionButton = GlobalKey<CardCollectionButtonState>();
 
   @override
   void initState() {
     super.initState();
     _collection = CardCollection(widget.store)..load();
+  }
+
+  Future<void> _startNewProject() async {
+    final result = await showDialog<NewProjectResult>(
+      context: context,
+      builder: (context) => const NewProjectDialog(),
+    );
+    if (!mounted || result == null) return;
+    _collection.createProject(
+      result.template,
+      projectName: result.projectName,
+      dimensions: result.dimensions,
+      backgroundColor: result.colorHex,
+    );
   }
 
   @override
@@ -108,70 +122,278 @@ class _StudioState extends State<Studio> {
             backgroundColor: result.colorHex,
           ),
           onSave: (snapshot) => _collection.save(key, snapshot),
+          savedCardsProvider: () => _collection.savedCards,
+          onRename: _collection.rename,
+          onDuplicate: (key, projectName) =>
+              _collection.duplicate(key, projectName: projectName),
+          onDelete: _collection.delete,
+          onBack: _collection.returnToCollection,
         );
       }
-      final waiting = view.phase != CollectionPhase.unavailable;
-      return Scaffold(
-        body: SafeArea(
-          child: Column(
-            children: [
-              if (view.cards.isNotEmpty)
-                _Header(
-                  view: _View.edit,
-                  select: null,
-                  collection: CardCollectionButton(
-                    key: _collectionButton,
-                    cards: view.cards,
-                    savedCards: _collection.savedCards,
-                    activeKey: key,
-                    onSelected: _collection.open,
-                    onCreate: _collection.create,
-                    onCreateProject: (result) => _collection.createProject(
-                      result.template,
-                      projectName: result.projectName,
-                      dimensions: result.dimensions,
-                      backgroundColor: result.colorHex,
-                    ),
-                  ),
-                  actions: const [],
-                ),
-              Expanded(
-                child: Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: waiting
-                        ? CircularProgressIndicator(
-                            semanticsLabel: key == null
-                                ? 'Loading card collection'
-                                : 'Loading saved card',
-                          )
-                        : Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                key == null
-                                    ? 'Card storage is unavailable.'
-                                    : 'Could not open this card.',
-                                textAlign: TextAlign.center,
-                              ),
-                              const SizedBox(height: 12),
-                              FilledButton(
-                                onPressed: key == null
-                                    ? _collection.load
-                                    : () => _collection.open(key),
-                                child: const Text('Retry'),
-                              ),
-                            ],
-                          ),
-                  ),
-                ),
-              ),
-            ],
+      final waiting =
+          view.phase == CollectionPhase.listing ||
+          view.phase == CollectionPhase.opening;
+      return _WelcomeScreen(
+        entries: _collection.savedCards,
+        loading: waiting,
+        failed: view.phase == CollectionPhase.unavailable,
+        onRetry: _collection.load,
+        onContinue: () {
+          final latest = _collection.newestReadable;
+          if (latest != null) _collection.open(latest.key);
+        },
+        onOpen: _collection.open,
+        onNewProject: _startNewProject,
+        onOpenGallery: () => _collectionButton.currentState?.openPicker(),
+        collectionButton: CardCollectionButton(
+          key: _collectionButton,
+          cards: view.cards,
+          savedCards: _collection.savedCards,
+          activeKey: null,
+          onSelected: _collection.open,
+          onCreate: _collection.create,
+          savedCardsProvider: () => _collection.savedCards,
+          onRename: _collection.rename,
+          onDuplicate: (key, projectName) =>
+              _collection.duplicate(key, projectName: projectName),
+          onDelete: _collection.delete,
+          onCreateProject: (result) => _collection.createProject(
+            result.template,
+            projectName: result.projectName,
+            dimensions: result.dimensions,
+            backgroundColor: result.colorHex,
           ),
         ),
       );
     },
   );
+}
+
+class _WelcomeScreen extends StatelessWidget {
+  const _WelcomeScreen({
+    required this.entries,
+    required this.loading,
+    required this.failed,
+    required this.onRetry,
+    required this.onContinue,
+    required this.onOpen,
+    required this.onNewProject,
+    required this.onOpenGallery,
+    required this.collectionButton,
+  });
+
+  final List<SavedCardEntry> entries;
+  final bool loading;
+  final bool failed;
+  final VoidCallback onRetry;
+  final VoidCallback onContinue;
+  final ValueChanged<String> onOpen;
+  final VoidCallback onNewProject;
+  final VoidCallback onOpenGallery;
+  final Widget collectionButton;
+
+  @override
+  Widget build(BuildContext context) {
+    final readable = entries.where((entry) => !entry.isCorrupt).firstOrNull;
+    final recent = entries.take(4).toList();
+    return Scaffold(
+      body: SafeArea(
+        child: CustomScrollView(
+          slivers: [
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
+              sliver: SliverList.list(
+                children: [
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'Cardmaker',
+                          style: TextStyle(
+                            fontSize: 24,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                      ),
+                      collectionButton,
+                    ],
+                  ),
+                  const SizedBox(height: 42),
+                  const Text(
+                    'Your next great card starts here.',
+                    style: TextStyle(fontSize: 32, fontWeight: FontWeight.w800),
+                  ),
+                  const SizedBox(height: 10),
+                  const Text(
+                    'Create a new design or continue where you left off.',
+                  ),
+                  const SizedBox(height: 24),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: FilledButton.icon(
+                      key: const ValueKey('welcome-new-project'),
+                      onPressed: onNewProject,
+                      icon: const Icon(Icons.add),
+                      label: const Text('New Project'),
+                    ),
+                  ),
+                  if (loading) ...[
+                    const SizedBox(height: 32),
+                    const Center(
+                      child: CircularProgressIndicator(
+                        semanticsLabel: 'Loading card collection',
+                      ),
+                    ),
+                  ] else if (failed) ...[
+                    const SizedBox(height: 28),
+                    const Text('Could not load saved projects.'),
+                    const SizedBox(height: 8),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: OutlinedButton.icon(
+                        onPressed: onRetry,
+                        icon: const Icon(Icons.refresh),
+                        label: const Text('Retry'),
+                      ),
+                    ),
+                  ] else if (entries.isNotEmpty) ...[
+                    const SizedBox(height: 40),
+                    Row(
+                      children: [
+                        const Expanded(
+                          child: Text(
+                            'Recent projects',
+                            style: TextStyle(
+                              fontSize: 22,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: onOpenGallery,
+                          child: const Text('View all'),
+                        ),
+                      ],
+                    ),
+                    if (readable != null) ...[
+                      const SizedBox(height: 12),
+                      Card(
+                        child: Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Wrap(
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            spacing: 20,
+                            runSpacing: 16,
+                            children: [
+                              _WelcomeThumbnail(entry: readable, width: 190),
+                              SizedBox(
+                                width: 320,
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Text('Continue your latest project'),
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      readable.projectName,
+                                      style: const TextStyle(
+                                        fontSize: 20,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 12),
+                                    FilledButton.icon(
+                                      key: const ValueKey('welcome-continue'),
+                                      onPressed: onContinue,
+                                      icon: const Icon(Icons.arrow_forward),
+                                      label: const Text('Continue'),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    for (final entry in recent)
+                      Card(
+                        child: ListTile(
+                          leading: _WelcomeThumbnail(entry: entry, width: 76),
+                          title: Text(entry.projectName),
+                          subtitle: Text(
+                            entry.isCorrupt
+                                ? 'Unreadable saved project'
+                                : _savedLabel(context, entry.savedAt),
+                          ),
+                          trailing: entry.isCorrupt
+                              ? const Icon(Icons.warning_amber_outlined)
+                              : const Icon(Icons.chevron_right),
+                          onTap: entry.isCorrupt
+                              ? null
+                              : () => onOpen(entry.key),
+                        ),
+                      ),
+                  ] else if (!loading && !failed) ...[
+                    const SizedBox(height: 36),
+                    const Text('No saved projects yet.'),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  String _savedLabel(BuildContext context, DateTime? time) => time == null
+      ? 'Saved date unavailable'
+      : 'Saved ${MaterialLocalizations.of(context).formatMediumDate(time.toLocal())}';
+}
+
+class _WelcomeThumbnail extends StatelessWidget {
+  const _WelcomeThumbnail({required this.entry, required this.width});
+  final SavedCardEntry entry;
+  final double width;
+
+  @override
+  Widget build(BuildContext context) {
+    final design = entry.design;
+    if (design == null || entry.isCorrupt) {
+      return Container(
+        width: width,
+        height: width * .62,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: Theme.of(context).colorScheme.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: const Icon(Icons.broken_image_outlined),
+      );
+    }
+    return SizedBox(
+      width: width,
+      child: AspectRatio(
+        aspectRatio: design.width / design.height,
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: IgnorePointer(
+            child: CardFace(
+              design: design,
+              side: CardSide.front,
+              images: entry.images.map(
+                (id, bytes) => MapEntry(id, MemoryImage(bytes)),
+              ),
+              finish: design.edition == CardEdition.foil
+                  ? const CardFinishSurface(finish: CardFinish.static, phase: 0)
+                  : null,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _CardSession extends StatefulWidget {
@@ -186,6 +408,11 @@ class _CardSession extends StatefulWidget {
     required this.onCreate,
     required this.onCreateProject,
     required this.onSave,
+    required this.savedCardsProvider,
+    required this.onRename,
+    required this.onDuplicate,
+    required this.onDelete,
+    required this.onBack,
   });
 
   final LoadedCard card;
@@ -197,6 +424,11 @@ class _CardSession extends StatefulWidget {
   final VoidCallback onCreate;
   final ValueChanged<NewProjectResult> onCreateProject;
   final Future<void> Function(DesignSnapshot) onSave;
+  final List<SavedCardEntry> Function() savedCardsProvider;
+  final Future<void> Function(String key, String projectName) onRename;
+  final Future<String> Function(String key, String projectName) onDuplicate;
+  final Future<void> Function(String key) onDelete;
+  final VoidCallback onBack;
 
   @override
   State<_CardSession> createState() => _CardSessionState();
@@ -205,7 +437,7 @@ class _CardSession extends StatefulWidget {
 class _CardSessionState extends State<_CardSession> {
   late CardDesign _accepted = widget.card.design;
   late CardDesign _design = _accepted;
-  late final String _projectName = widget.card.projectName;
+  late String _projectName = widget.card.projectName;
   late bool _newProject = widget.card.isNew;
   final _past = <CardDesign>[];
   final _future = <CardDesign>[];
@@ -245,6 +477,20 @@ class _CardSessionState extends State<_CardSession> {
     if (!mounted || choice == UnsavedChangesChoice.stay) return false;
     if (choice == UnsavedChangesChoice.discard) return true;
     return _save(preserveSessionOnFailure: true);
+  }
+
+  Future<bool> _prepareActiveManagement(String key) async {
+    if (key != widget.activeKey) return true;
+    if (_saving) return false;
+    _editorKey.currentState?.finishInlineEdit();
+    return _guardDraft();
+  }
+
+  Future<void> _renameProject(String key, String projectName) async {
+    await widget.onRename(key, projectName);
+    if (mounted && key == widget.activeKey) {
+      setState(() => _projectName = projectName);
+    }
   }
 
   Future<void> _leaveCard(VoidCallback action) async {
@@ -627,6 +873,14 @@ class _CardSessionState extends State<_CardSession> {
       body: SafeArea(
         child: Column(
           children: [
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: _saving ? null : () => _leaveCard(widget.onBack),
+                icon: const Icon(Icons.arrow_back),
+                label: const Text('Welcome'),
+              ),
+            ),
             _Header(
               view: _view,
               select: _saving ? null : _switch,
@@ -649,6 +903,11 @@ class _CardSessionState extends State<_CardSession> {
                     ? null
                     : (result) =>
                           _leaveCard(() => widget.onCreateProject(result)),
+                savedCardsProvider: widget.savedCardsProvider,
+                onRename: _renameProject,
+                onDuplicate: widget.onDuplicate,
+                onDelete: widget.onDelete,
+                onPrepareActiveManagement: _prepareActiveManagement,
               ),
               actions: [
                 if (editing && !small)
@@ -1507,32 +1766,42 @@ class _Header extends StatelessWidget {
     );
   }
 
-  Widget _projectStatus() => Row(
-    children: [
-      Expanded(
-        child: Text(
-          projectName!,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(fontWeight: FontWeight.w700),
-        ),
-      ),
-      if (unsaved) ...[
-        const SizedBox(width: 8),
-        Semantics(
-          label: 'Unsaved',
-          child: ExcludeSemantics(
-            child: Text(
-              'Unsaved',
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
-                color: Color(0xff8a4b00),
+  Widget _projectStatus() => LayoutBuilder(
+    builder: (context, constraints) {
+      final label = Text(
+        projectName!,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(fontWeight: FontWeight.w700),
+      );
+      final status = unsaved
+          ? Semantics(
+              label: 'Unsaved',
+              child: ExcludeSemantics(
+                child: Text(
+                  'Unsaved',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: Color(0xff8a4b00),
+                  ),
+                ),
               ),
-            ),
-          ),
-        ),
-      ],
-    ],
+            )
+          : null;
+      if (constraints.maxWidth < 132) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [label, if (status != null) status],
+        );
+      }
+      return Row(
+        children: [
+          Expanded(child: label),
+          if (status != null) ...[const SizedBox(width: 8), status],
+        ],
+      );
+    },
   );
 }

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:card_core/design.dart';
@@ -425,5 +426,232 @@ void main() {
     collection.dispose();
     pending.complete(_snapshot('Legacy', 'legacy-id'));
     await load;
+  });
+
+  test(
+    'rename preserves snapshot identity and timestamp and rejects bad names',
+    () async {
+      final savedAt = DateTime.utc(2026, 12, 29, 8);
+      final original = DesignSnapshot.decode(
+        _snapshot(
+          'Renamed contact',
+          'id',
+          image: true,
+          projectName: 'Old name',
+        ),
+      );
+      final encoded = original.encode(savedAt: savedAt);
+      final store = MemoryCardStore()..records[_first] = encoded;
+      final collection = CardCollection(store);
+      addTearDown(collection.dispose);
+      await collection.load();
+      await collection.open(_first);
+      await collection.rename(_first, '  New project  ');
+
+      final renamed = DesignSnapshot.decode(store.records[_first]!);
+      expect(renamed.projectName, 'New project');
+      expect(renamed.design.contactId, original.design.contactId);
+      expect(renamed.design.layers, original.design.layers);
+      expect(renamed.design.backLayers, original.design.backLayers);
+      expect(renamed.images.keys, original.images.keys);
+      expect(renamed.savedAt, savedAt);
+      expect(collection.view.value.card!.projectName, 'New project');
+      await expectLater(
+        collection.rename(_first, '   '),
+        throwsFormatException,
+      );
+      await expectLater(
+        collection.rename(_second, 'Missing'),
+        throwsStateError,
+      );
+      store.records[_second] = '{bad json';
+      await collection.load();
+      await expectLater(
+        collection.rename(_second, 'Unreadable'),
+        throwsStateError,
+      );
+    },
+  );
+
+  test(
+    'rename and duplicate retain prior published state after write failure',
+    () async {
+      final store = MemoryCardStore(
+        _snapshot('Source', 'source-id', projectName: 'Source'),
+      );
+      final collection = CardCollection(store);
+      addTearDown(collection.dispose);
+      await collection.load();
+      final priorCards = collection.savedCards;
+      final priorView = collection.view.value;
+      store.onWrite = (_) async => throw StateError('write failed');
+      await expectLater(
+        collection.rename(legacyCardKey, 'Changed'),
+        throwsStateError,
+      );
+      await expectLater(collection.duplicate(legacyCardKey), throwsStateError);
+      expect(
+        collection.savedCards.map((entry) => (entry.key, entry.projectName)),
+        priorCards.map((entry) => (entry.key, entry.projectName)),
+      );
+      expect(collection.view.value, same(priorView));
+    },
+  );
+
+  test(
+    'duplicate writes independent copy with fresh key and contact identity',
+    () async {
+      final store = MemoryCardStore(
+        _snapshot('Source', 'source-id', image: true, projectName: 'Original'),
+      );
+      final collection = CardCollection(store);
+      addTearDown(collection.dispose);
+      await collection.load();
+      final newKey = await collection.duplicate(legacyCardKey);
+      final copy = DesignSnapshot.decode(store.records[newKey]!);
+      final source = DesignSnapshot.decode(store.records[legacyCardKey]!);
+      expect(newKey, isNot(legacyCardKey));
+      expect(copy.projectName, 'Copy of Original');
+      expect(copy.design.contactId, isNot(source.design.contactId));
+      expect(copy.design.layers, source.design.layers);
+      expect(copy.design.backLayers, source.design.backLayers);
+      expect(copy.images.keys, source.images.keys);
+      expect(copy.images['asset-0'], source.images['asset-0']);
+      expect(copy.savedAt, isNotNull);
+      final firstBytes = copy.images['asset-0']!;
+      expect(identical(firstBytes, source.images['asset-0']), isFalse);
+    },
+  );
+
+  test(
+    'management persists oversized legacy QR snapshots for repair',
+    () async {
+      final sample = CardDesign.sample();
+      final source = DesignSnapshot(
+        design: CardDesign(
+          sample.layers,
+          backLayers: const [
+            CardLayer(
+              id: 'legacy-contact-qr',
+              kind: LayerKind.qr,
+              x: 10,
+              y: 10,
+              width: 80,
+              height: 80,
+              qrMode: QrContentMode.contact,
+            ),
+          ],
+          contactId: 'legacy-id',
+        ),
+        images: const {},
+        projectName: 'Oversized contact',
+      ).encode();
+      final json = jsonDecode(source) as Map<String, dynamic>;
+      final layers = json['layers'] as List;
+      (layers.singleWhere((layer) => (layer as Map)['kind'] == 'role')
+              as Map)['text'] =
+          'R' * 2400;
+      json['version'] = 3;
+      json.remove('projectName');
+      final original = DesignSnapshot.decode(jsonEncode(json));
+      final store = MemoryCardStore()
+        ..records[legacyCardKey] = jsonEncode(json);
+      final collection = CardCollection(store);
+      addTearDown(collection.dispose);
+      await collection.load();
+
+      await collection.rename(legacyCardKey, 'Renamed legacy');
+      final renamed = DesignSnapshot.decode(store.records[legacyCardKey]!);
+      expect(renamed.projectName, 'Renamed legacy');
+      expect(renamed.design.contactId, original.design.contactId);
+      expect(renamed.design.validateQrPayloads(), hasLength(1));
+
+      final copyKey = await collection.duplicate(legacyCardKey);
+      final copy = DesignSnapshot.decode(store.records[copyKey]!);
+      expect(copy.projectName, 'Copy of Renamed legacy');
+      expect(copy.design.contactId, isNot(renamed.design.contactId));
+      expect(copy.design.validateQrPayloads(), hasLength(1));
+    },
+  );
+
+  test('memory store validates keys before write and delete hooks', () async {
+    var hooksCalled = false;
+    final store = MemoryCardStore()
+      ..onWrite = (_) async {
+        hooksCalled = true;
+      }
+      ..onDelete = (_) async {
+        hooksCalled = true;
+      };
+
+    await expectLater(
+      store.write('invalid', key: '../escape'),
+      throwsArgumentError,
+    );
+    await expectLater(store.delete('../escape'), throwsArgumentError);
+    expect(hooksCalled, isFalse);
+
+    store.records[_first] = 'present';
+    await store.delete(_first);
+    expect(store.records, isEmpty);
+  });
+
+  test(
+    'delete removes only the requested record and clears active final card',
+    () async {
+      final store = MemoryCardStore(_snapshot('Legacy', 'legacy-id'))
+        ..records[_second] = _snapshot('Other', 'other-id');
+      final collection = CardCollection(store);
+      addTearDown(collection.dispose);
+      await collection.load();
+      await collection.delete(_second);
+      expect(store.records.keys, [legacyCardKey]);
+      await collection.open(legacyCardKey);
+      await collection.delete(legacyCardKey);
+      expect(store.records, isEmpty);
+      expect(collection.savedCards, isEmpty);
+      expect(collection.view.value.key, isNull);
+      expect(collection.view.value.card, isNull);
+      expect(collection.view.value.cards, isEmpty);
+    },
+  );
+
+  test('delete failure leaves collection state unchanged', () async {
+    final store = MemoryCardStore(_snapshot('Prior', 'prior-id'));
+    final collection = CardCollection(store);
+    addTearDown(collection.dispose);
+    await collection.load();
+    final priorCards = collection.savedCards;
+    final priorView = collection.view.value;
+    store.onDelete = (_) async => throw StateError('delete failed');
+    await expectLater(collection.delete(legacyCardKey), throwsStateError);
+    expect(
+      collection.savedCards.map((entry) => (entry.key, entry.projectName)),
+      priorCards.map((entry) => (entry.key, entry.projectName)),
+    );
+    expect(collection.view.value, same(priorView));
+  });
+
+  test('rename duplicate and delete serialize in invocation order', () async {
+    final store = MemoryCardStore(
+      _snapshot('Source', 'source-id', projectName: 'Source'),
+    );
+    final collection = CardCollection(store);
+    addTearDown(collection.dispose);
+    await collection.load();
+    final writes = <String>[];
+    store.onWrite = (value) async {
+      writes.add(DesignSnapshot.decode(value).projectName);
+    };
+    final rename = collection.rename(legacyCardKey, 'Renamed');
+    final duplicate = collection.duplicate(legacyCardKey);
+    final delete = collection.delete(legacyCardKey);
+    await rename;
+    final duplicateKey = await duplicate;
+    await delete;
+    expect(writes, ['Renamed', 'Copy of Renamed']);
+    expect(store.records.containsKey(legacyCardKey), isFalse);
+    expect(store.records.containsKey(duplicateKey), isTrue);
+    expect(collection.savedCards.single.key, duplicateKey);
   });
 }

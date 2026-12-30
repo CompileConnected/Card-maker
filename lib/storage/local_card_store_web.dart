@@ -76,6 +76,12 @@ class _IndexedDbCardStore implements CardStore {
     await _transact('readwrite', (store) => store.put(snapshot.toJS, key.toJS));
   }
 
+  @override
+  Future<void> delete(String key) async {
+    _validateKey(key);
+    await _transact('readwrite', (store) => store.delete(key.toJS));
+  }
+
   Future<JSAny?> _transact(
     IDBTransactionMode mode,
     IDBRequest Function(IDBObjectStore) operation,
@@ -89,14 +95,27 @@ class _IndexedDbCardStore implements CardStore {
         transaction.oncomplete = ((Event _) {
           completion.complete(request.result);
         }).toJS;
+        transaction.onerror = ((Event _) {
+          if (!completion.isCompleted) {
+            completion.completeError(
+              StateError(
+                transaction.error?.message ??
+                    'Card storage transaction failed.',
+              ),
+            );
+          }
+        }).toJS;
         // Request errors abort the transaction by default. A manual abort can
         // leave transaction.error null, so handle either case here.
         transaction.onabort = ((Event _) {
-          completion.completeError(
-            StateError(
-              transaction.error?.message ?? 'Card storage transaction aborted.',
-            ),
-          );
+          if (!completion.isCompleted) {
+            completion.completeError(
+              StateError(
+                transaction.error?.message ??
+                    'Card storage transaction aborted.',
+              ),
+            );
+          }
         }).toJS;
         return await completion.future;
       } finally {
