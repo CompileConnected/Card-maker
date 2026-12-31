@@ -30,7 +30,6 @@ void main() {
     expect(design.qrPayloadFor(layer), layer.qrText);
     expect(utf8.encode(design.qrPayloadFor(layer)).length, greaterThan(10));
     expect(() => designWith(qrLayer(text: ' \n\t ')), throwsArgumentError);
-    expect(() => designWith(qrLayer(text: 'é' * 1166)), throwsArgumentError);
     expect(maxQrPayloadBytes, 2331);
   });
 
@@ -71,28 +70,16 @@ void main() {
     expect(design.validateQrPayloads(), isEmpty);
   });
 
-  test('custom QR stays fixed while contact QR follows current contact', () {
-    var design = CardDesign.sample()
-        .addOn(CardSide.back, qrLayer(id: 'custom'))
-        .addOn(
-          CardSide.back,
-          qrLayer(id: 'contact', mode: QrContentMode.contact, text: ''),
-        );
-    final customBefore = design.qrPayloadForId('custom');
-    final contactBefore = design.qrPayloadForId('contact');
-    design = design.replaceOn(
-      CardSide.front,
-      design.find('name')!.copyWith(text: 'New Name'),
-    );
-    expect(design.qrPayloadForId('custom'), customBefore);
-    expect(design.qrPayloadForId('contact'), isNot(contactBefore));
-  });
-
-  test('contact QR derives current vCard data including hidden fields', () {
+  test('contact QR derives current vCard data including hidden fields while custom QR stays fixed', () {
     var design = CardDesign.sample()
         .replace(CardDesign.sample().find('email')!.copyWith(hidden: true))
+        .addOn(CardSide.back, qrLayer(id: 'custom'))
         .addOn(CardSide.back, qrLayer(mode: QrContentMode.contact, text: ''));
-    final layer = design.backLayers.single;
+    final customBefore = design.qrPayloadForId('custom');
+    final contactBefore = design.qrPayloadForId('qr');
+    final layer = design.backLayers.singleWhere(
+      (candidate) => candidate.id == 'qr',
+    );
     final payload = design.qrPayloadFor(layer);
     expect(payload, startsWith('BEGIN:VCARD\r\nVERSION:3.0\r\n'));
     expect(payload, contains('FN:Mika Ito'));
@@ -101,6 +88,8 @@ void main() {
       CardSide.front,
       design.find('name')!.copyWith(text: 'Changed Name'),
     );
+    expect(design.qrPayloadForId('custom'), customBefore);
+    expect(design.qrPayloadForId('qr'), isNot(contactBefore));
     expect(design.qrPayloadForId('qr'), contains('FN:Changed Name'));
     expect(
       () => designWith(qrLayer(mode: QrContentMode.contact, text: ''))

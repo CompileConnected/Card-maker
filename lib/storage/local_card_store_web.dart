@@ -40,12 +40,7 @@ class _IndexedDbCardStore implements CardStore {
         }).toJS;
         transaction.oncomplete = ((Event _) {
           final ordered = <String, String?>{};
-          if (snapshots.containsKey(legacyCardKey)) {
-            ordered[legacyCardKey] = snapshots[legacyCardKey];
-          }
-          final keys =
-              snapshots.keys.where((key) => key != legacyCardKey).toList()
-                ..sort();
+          final keys = snapshots.keys.toList()..sort();
           for (final key in keys) {
             ordered[key] = snapshots[key];
           }
@@ -71,7 +66,7 @@ class _IndexedDbCardStore implements CardStore {
   }
 
   @override
-  Future<void> write(String snapshot, {String key = legacyCardKey}) async {
+  Future<void> write(String snapshot, {required String key}) async {
     _validateKey(key);
     await _transact('readwrite', (store) => store.put(snapshot.toJS, key.toJS));
   }
@@ -161,7 +156,7 @@ void _validateKey(String key) {
     throw ArgumentError.value(
       key,
       'key',
-      'Expected current or 32 lowercase hexadecimal characters.',
+      'Expected 32 lowercase hexadecimal characters.',
     );
   }
 }

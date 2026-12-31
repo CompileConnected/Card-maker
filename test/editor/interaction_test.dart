@@ -3,10 +3,10 @@ import 'package:cardmaker/card_face.dart';
 import 'package:cardmaker/editor/card_editor.dart';
 import 'package:cardmaker/editor/selection.dart';
 import 'package:cardmaker/editor/style_panel.dart';
-import 'package:cardmaker/main.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../support/cardmaker_launch.dart';
 import '../support/memory_card_store.dart';
 
 void main() {
@@ -18,7 +18,7 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    await tester.pumpWidget(CardMaker(store: MemoryCardStore()));
+    await pumpCardMakerInStudio(tester, MemoryCardStore());
     await tester.pumpAndSettle();
   }
 
@@ -105,6 +105,9 @@ void main() {
     'corner handles scale and the knob rotates with one undo per gesture',
     (tester) async {
       await open(tester);
+      await tester.tap(key('layer-name'));
+      await tester.pumpAndSettle();
+      expect(editor(tester).selectedId, 'name');
       final original = name(tester);
       for (var i = 0; i < 4; i++) {
         await tester.drag(
@@ -131,10 +134,12 @@ void main() {
     (tester) async {
       await open(tester);
       expect(find.text('Roboto'), findsOneWidget);
-      await tester.tap(find.byTooltip('Text color 1971c2'));
+      await tester.ensureVisible(find.byTooltip('Text color #1971C2'));
+      await tester.tap(find.byTooltip('Text color #1971C2'));
       await tester.pumpAndSettle();
       expect(name(tester).color, 0xff1971c2);
       final slider = key('layer-opacity');
+      await tester.ensureVisible(slider);
       final drag = await tester.startGesture(tester.getCenter(slider));
       await drag.moveBy(const Offset(-24, 0));
       await tester.pump();
@@ -158,9 +163,16 @@ void main() {
       expect(name(tester).color, 0xff1971c2);
       await tester.tap(find.byTooltip('Redo'));
       await tester.pumpAndSettle();
-      for (final mode in ['3D', '3D Grid']) {
-        await tester.tap(find.text(mode));
-        await tester.pumpAndSettle();
+      await tester.tap(find.text('Preview'));
+      await tester.pumpAndSettle();
+      for (final mode in ['Card', 'Hanging', 'Grid']) {
+        if (mode == 'Hanging') {
+          await tester.tap(find.byTooltip('Hanging (3D) view'));
+          await tester.pumpAndSettle();
+        } else if (mode == 'Grid') {
+          await tester.tap(find.byTooltip('Toggle grid'));
+          await tester.pumpAndSettle();
+        }
         final preview = tester
             .widget<CardFace>(find.byType(CardFace))
             .design
@@ -171,10 +183,8 @@ void main() {
       }
       await tester.tap(find.text('Edit'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Cancel'));
-      await tester.pumpAndSettle();
-      expect(name(tester).opacity, 1);
-      expect(name(tester).color, 0xff1e1e1e);
+      expect(name(tester).opacity, opacity);
+      expect(name(tester).color, 0xff1971c2);
     },
   );
 
@@ -182,11 +192,13 @@ void main() {
     'duplicate a contact as optional text and keep the original valid',
     (tester) async {
       await open(tester);
+      await tester.ensureVisible(find.byTooltip('Duplicate'));
       await tester.tap(find.byTooltip('Duplicate'));
       await tester.pumpAndSettle();
       final copy = editor(tester).selectedId!;
       expect(editor(tester).design.find(copy)!.kind, LayerKind.text);
       expect(editor(tester).design.contact.name, 'Mika Ito');
+      await tester.ensureVisible(find.byTooltip('Delete'));
       await tester.tap(find.byTooltip('Delete'));
       await tester.pumpAndSettle();
       expect(editor(tester).design.find(copy), isNull);
@@ -200,7 +212,8 @@ void main() {
     await open(tester, size: const Size(390, 844));
     await tester.tap(find.text('Style'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Text color 1971c2'));
+    await tester.ensureVisible(find.byTooltip('Text color #1971C2'));
+    await tester.tap(find.byTooltip('Text color #1971C2'));
     await tester.pumpAndSettle();
     expect(name(tester).color, 0xff1971c2);
     await tester.tap(find.text('Done'));

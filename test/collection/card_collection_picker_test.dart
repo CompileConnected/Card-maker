@@ -78,7 +78,7 @@ void main() {
       find.textContaining('Horizontal · Saved 2026-12-29'),
       findsOneWidget,
     );
-    expect(find.text('Vertical · Undated · Legacy save'), findsOneWidget);
+    expect(find.text('Vertical · Undated'), findsOneWidget);
     expect(find.byKey(const ValueKey('saved-card-one')), findsOneWidget);
     expect(find.byKey(const ValueKey('saved-card-two')), findsOneWidget);
     expect(
@@ -239,6 +239,40 @@ void main() {
     },
   );
 
+  testWidgets('New Project Cancel returns null and Next returns the template', (
+    tester,
+  ) async {
+    NewProjectResult? result = (template: CardTemplate.blank);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () async {
+              result = await showDialog<NewProjectResult>(
+                context: context,
+                builder: (_) => const NewProjectDialog(),
+              );
+            },
+            child: const Text('Open'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(result, isNull);
+
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Vertical Card'));
+    await tester.pump();
+    await tester.tap(find.widgetWithText(FilledButton, 'Next'));
+    await tester.pumpAndSettle();
+    expect(result, (template: CardTemplate.vertical));
+  });
+
   testWidgets(
     'New Project starts disabled and selection enables and highlights',
     (tester) async {
@@ -289,22 +323,29 @@ void main() {
     },
   );
 
-  testWidgets('New Project rejects a blank project name', (tester) async {
+  testWidgets('template gallery renders the same editable designs as Edit', (
+    tester,
+  ) async {
     await tester.pumpWidget(const MaterialApp(home: NewProjectDialog()));
-    await tester.tap(find.text('Horizontal Card'));
-    await tester.pump();
-    await tester.tap(find.widgetWithText(FilledButton, 'Next'));
-    await tester.pumpAndSettle();
-    expect(
-      tester.widget<TextField>(find.byType(TextField).first).controller?.text,
-      'Untitled project',
-    );
-    await tester.enterText(find.byType(TextField).first, '   ');
-    await tester.ensureVisible(find.widgetWithText(FilledButton, 'Create'));
-    await tester.tap(find.widgetWithText(FilledButton, 'Create'));
-    await tester.pumpAndSettle();
-    expect(find.text('Enter a project name.'), findsOneWidget);
-    expect(find.byType(NewProjectDialog), findsOneWidget);
+
+    final previews = tester
+        .widgetList<CardFace>(find.byType(CardFace))
+        .toList();
+    expect(previews, hasLength(3));
+    final expected = [
+      CardDesign.fromTemplate(CardTemplate.horizontal, contactId: 'preview'),
+      CardDesign.fromTemplate(CardTemplate.vertical, contactId: 'preview'),
+      CardDesign.fromTemplate(CardTemplate.blank, contactId: 'preview'),
+    ];
+    for (var i = 0; i < previews.length; i++) {
+      expect(previews[i].design, expected[i]);
+      expect(previews[i].side, CardSide.front);
+    }
+
+    final blank = previews.last.design;
+    expect(blank.layers.every((layer) => layer.hidden), isTrue);
+    expect(blank.layers.where((layer) => !layer.hidden), isEmpty);
+    expect(blank.backLayers, isEmpty);
   });
 
   testWidgets('unsaved dialog dismissal resolves to Stay', (tester) async {
@@ -335,49 +376,6 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
     expect(result, UnsavedChangesChoice.stay);
-  });
-
-  testWidgets('New Project Cancel returns null and Create returns setup', (
-    tester,
-  ) async {
-    NewProjectResult? result;
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Builder(
-          builder: (context) => TextButton(
-            onPressed: () async {
-              result = await showDialog<NewProjectResult>(
-                context: context,
-                builder: (_) => const NewProjectDialog(),
-              );
-            },
-            child: const Text('Open'),
-          ),
-        ),
-      ),
-    );
-    await tester.tap(find.text('Open'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Cancel'));
-    await tester.pumpAndSettle();
-    expect(result, isNull);
-
-    await tester.tap(find.text('Open'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Vertical Card'));
-    await tester.pump();
-    await tester.tap(find.widgetWithText(FilledButton, 'Next'));
-    await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField).first, '  My project  ');
-    await tester.ensureVisible(find.widgetWithText(FilledButton, 'Create'));
-    await tester.tap(find.widgetWithText(FilledButton, 'Create'));
-    await tester.pumpAndSettle();
-    expect(result, (
-      template: CardTemplate.vertical,
-      projectName: 'My project',
-      dimensions: defaultDimensionsFor(CardTemplate.vertical),
-      colorHex: '#FF571B',
-    ));
   });
 
   testWidgets('picker and New Project fit 320 × 800 at 1.8 text scale', (

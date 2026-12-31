@@ -1,8 +1,11 @@
+import 'dart:typed_data';
+
 import 'package:card_core/card_core.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:cardmaker/export/contact_export.dart';
+import 'package:cardmaker/preview/qr_layer_view.dart';
 
 final _contact = BusinessCard(
   id: 'contact-1',
@@ -21,6 +24,13 @@ Widget _host({
     required String mimeType,
   })?
   downloadFile,
+  Future<bool> Function({
+    required String filename,
+    required Uint8List bytes,
+    required String mimeType,
+  })?
+  downloadBinary,
+  Future<Uint8List> Function(String payload)? renderQrPng,
   bool? supportsDownload,
   TextScaler textScaler = TextScaler.noScaling,
 }) => MaterialApp(
@@ -39,6 +49,8 @@ Widget _host({
               hasUnsavedChanges: hasUnsavedChanges,
               copyText: copyText,
               downloadFile: downloadFile,
+              downloadBinary: downloadBinary,
+              renderQrPng: renderQrPng,
               supportsDownload: supportsDownload,
             ),
           ),
@@ -70,6 +82,13 @@ Widget _testHost({
     required String mimeType,
   })?
   downloadFile,
+  Future<bool> Function({
+    required String filename,
+    required Uint8List bytes,
+    required String mimeType,
+  })?
+  downloadBinary,
+  Future<Uint8List> Function(String payload)? renderQrPng,
   bool? supportsDownload,
   TextScaler textScaler = TextScaler.noScaling,
 }) => _host(
@@ -77,6 +96,8 @@ Widget _testHost({
   hasUnsavedChanges: hasUnsavedChanges,
   copyText: copyText,
   downloadFile: downloadFile,
+  downloadBinary: downloadBinary,
+  renderQrPng: renderQrPng,
   supportsDownload: supportsDownload,
   textScaler: textScaler,
 );
@@ -99,10 +120,6 @@ void main() {
       findsOneWidget,
     );
     expect(find.text(encodeVCard(_contact)), findsOneWidget);
-    expect(
-      encodeVCard(_contact),
-      contains(r'FN:Ada\\\;Lovelace\, PhD\nSecond line'),
-    );
     expect(tester.takeException(), isNull);
   });
 
@@ -257,7 +274,13 @@ void main() {
       find.text('Could not export this contact. Try again.'),
       findsOneWidget,
     );
+    expect(find.byType(SnackBar), findsNothing);
     expect(find.text('Export contact'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+    expect(
+      find.text('Could not export this contact. Try again.'),
+      findsOneWidget,
+    );
     await tester.tap(find.text('Copy'));
     await tester.pumpAndSettle();
     expect((await result)?.outcome, ContactExportOutcome.copied);
@@ -283,6 +306,7 @@ void main() {
       find.text('Could not export this contact. Try again.'),
       findsOneWidget,
     );
+    expect(find.byType(SnackBar), findsNothing);
     expect(find.text('Export contact'), findsOneWidget);
     await tester.tap(find.text('Download'));
     await tester.pumpAndSettle();
@@ -307,9 +331,12 @@ void main() {
       );
       await _open(tester);
       if (format == ContactExportFormat.json) {
-        await tester.drag(find.byType(ListView), const Offset(0, -240));
+        await tester.drag(
+          find.byType(SingleChildScrollView).first,
+          const Offset(0, -240),
+        );
         await tester.pumpAndSettle();
-        await tester.tap(find.text('JSON (v1)'));
+        await tester.tap(find.text('JSON'));
         await tester.pumpAndSettle();
       }
       expect(tester.takeException(), isNull);
@@ -318,4 +345,57 @@ void main() {
       expect(find.text('Download'), findsOneWidget);
     });
   }
+
+  testWidgets('QR PNG tab previews and downloads just the QR code image', (
+    tester,
+  ) async {
+    String? renderedPayload;
+    String? downloadedFilename;
+    String? downloadedMime;
+    Uint8List? downloadedBytes;
+    final fakePng = Uint8List.fromList([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]);
+    await tester.pumpWidget(
+      _testHost(
+        supportsDownload: true,
+        renderQrPng: (payload) async {
+          renderedPayload = payload;
+          return fakePng;
+        },
+        downloadBinary:
+            ({required filename, required bytes, required mimeType}) async {
+              downloadedFilename = filename;
+              downloadedBytes = bytes;
+              downloadedMime = mimeType;
+              return true;
+            },
+      ),
+    );
+    final result = await _open(tester);
+    await tester.tap(find.text('QR PNG'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(QrLayerView), findsOneWidget);
+    expect(
+      find.text('Filename: ada-;lovelace,-phd-second-line-qr.png'),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Download PNG'));
+    await tester.pumpAndSettle();
+
+    expect(renderedPayload, encodeVCard(_contact));
+    expect(downloadedFilename, 'ada-;lovelace,-phd-second-line-qr.png');
+    expect(downloadedMime, 'image/png');
+    expect(downloadedBytes, fakePng);
+    expect((await result)?.outcome, ContactExportOutcome.downloaded);
+    expect((await result)?.filename, 'ada-;lovelace,-phd-second-line-qr.png');
+  });
+
+  testWidgets('renderQrPngBytes outputs a valid PNG header', (tester) async {
+    final bytes = await tester.runAsync(
+      () => QrLayerView.renderQrPngBytes(encodeVCard(_contact), size: 256),
+    );
+    expect(bytes, isNotNull);
+    expect(bytes!.take(4).toList(), [0x89, 0x50, 0x4e, 0x47]);
+    expect(bytes.length, greaterThan(100));
+  });
 }

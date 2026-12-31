@@ -55,6 +55,51 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('blank contact fields restore visibly in the original ink', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1000, 700);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final blank = CardDesign.fromTemplate(
+      CardTemplate.blank,
+      contactId: 'blank',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Center(
+          child: CardFace(design: blank, images: const {}),
+        ),
+      ),
+    );
+    expect(find.text(CardDesign.blankPlaceholderName), findsNothing);
+
+    final restored = blank.withLayers(
+      CardSide.front,
+      blank.layers.map((layer) => layer.copyWith(hidden: false)).toList(),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Center(
+          child: CardFace(design: restored, images: const {}),
+        ),
+      ),
+    );
+    for (final label in [
+      CardDesign.blankPlaceholderName,
+      CardDesign.blankPlaceholderRole,
+      CardDesign.blankPlaceholderEmail,
+    ]) {
+      expect(find.text(label), findsOneWidget);
+      expect(
+        tester.widget<Text>(find.text(label)).style!.color,
+        const Color(0xff1e1e1e),
+      );
+    }
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('face uses side color and paints QR layers', (tester) async {
     const front = 0xff123456;
     const back = 0xff654321;
@@ -107,14 +152,14 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('QR ignores legacy rotation and opacity and stays square', (
+  testWidgets('QR ignores rotation and opacity and stays square', (
     tester,
   ) async {
     final sample = CardDesign.sample();
     final design = sample.withLayers(CardSide.front, [
       ...sample.layers,
       const CardLayer(
-        id: 'qr-legacy',
+        id: 'qr-layer',
         kind: LayerKind.qr,
         x: 30,
         y: 30,

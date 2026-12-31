@@ -16,10 +16,13 @@ Matrix4 hangingCardTransform({
   required double tilt,
   required bool reduceMotion,
   required bool frontView,
+  double flipYaw = 0,
 }) => Matrix4.identity()
   ..setEntry(3, 2, .38 / math.max(1, cardWidth))
   ..rotateZ(-swing - (reduceMotion || frontView ? 0 : .035))
-  ..rotateY((angle + tilt) * .76 + (reduceMotion || frontView ? 0 : -.21))
+  ..rotateY(
+    (angle + tilt) * .76 + (reduceMotion || frontView ? 0 : -.21) + flipYaw,
+  )
   ..rotateX(tilt * .18);
 
 /// Projects the clip eyelet from card-local `(0, -9, 0)` into preview space.
@@ -40,26 +43,53 @@ class HangingPreview extends StatefulWidget {
     super.key,
     required this.face,
     required this.grid,
+    this.backFace,
     this.cardSize = const Size(cardDesignWidth, cardDesignHeight),
+    this.side = CardSide.front,
+    this.onSideChanged,
+    this.isFoil = false,
+    this.zoom = 1.0,
     this.motion,
     this.finishFace,
+    this.backFinishFace,
   });
   final Widget face;
+  final Widget? backFace;
   final bool grid;
   final Size cardSize;
+  final CardSide side;
+  final ValueChanged<CardSide>? onSideChanged;
+  final bool isFoil;
+  final double zoom;
   final Stream<Offset>? motion;
   final Widget Function(ValueListenable<double> phase)? finishFace;
+  final Widget Function(ValueListenable<double> phase)? backFinishFace;
 
   @override
-  State<HangingPreview> createState() => _HangingPreviewState();
+  State<HangingPreview> createState() => HangingPreviewState();
 }
 
-class _HangingPreviewState extends State<HangingPreview>
-    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
+class HangingPreviewState extends State<HangingPreview>
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   final Pendulum _swing = Pendulum();
   late final Ticker _ticker = createTicker(_tick);
+  late final AnimationController _flipController =
+      AnimationController(vsync: this)
+        ..addListener(_onFlipTick)
+        ..addStatusListener(_onFlipStatus);
+  late final Animation<double> _flipCurve = CurvedAnimation(
+    parent: _flipController,
+    curve: Curves.easeInOutCubic,
+  );
   final _finishPhase = ValueNotifier<double>(0);
-  late Widget? _finishFace = widget.finishFace?.call(_finishPhase);
+  late Widget? _finishFace;
+  late Widget? _backFinishFace;
+  late double _flipYaw;
+  late CardSide _notifiedSide;
+  double _flipStartYaw = 0;
+  double _flipTargetYaw = 0;
+  CardSide? _animatingTargetSide;
+  bool _spinning = false;
   Duration? _last;
   bool _reduced = false;
   bool _lifecycleActive = true;
@@ -73,6 +103,10 @@ class _HangingPreviewState extends State<HangingPreview>
   @override
   void initState() {
     super.initState();
+    _flipYaw = widget.side == CardSide.front ? 0.0 : math.pi;
+    _notifiedSide = widget.side;
+    _finishFace = widget.finishFace?.call(_finishPhase);
+    _backFinishFace = widget.backFinishFace?.call(_finishPhase);
     WidgetsBinding.instance.addObserver(this);
   }
 
@@ -85,11 +119,21 @@ class _HangingPreviewState extends State<HangingPreview>
       _swing.reset();
       _dragging = false;
       _cameraTilt = 0;
+      _spinning = false;
+      if (_flipController.isAnimating) {
+        _flipController.stop();
+        _flipYaw = _flipTargetYaw;
+        _animatingTargetSide = null;
+        _syncFacingSide();
+      }
       _finishPhase.value = 0;
     }
     if (_reduced || !_visible) {
       _ticker.stop();
       _last = null;
+      if (!_visible && _flipController.isAnimating) {
+        _flipController.stop();
+      }
     } else if (!_swing.isResting) {
       _start();
     }
@@ -102,6 +146,18 @@ class _HangingPreviewState extends State<HangingPreview>
     if (oldWidget.motion != widget.motion) _listenMotion();
     if (oldWidget.finishFace != widget.finishFace) {
       _finishFace = widget.finishFace?.call(_finishPhase);
+    }
+    if (oldWidget.backFinishFace != widget.backFinishFace) {
+      _backFinishFace = widget.backFinishFace?.call(_finishPhase);
+    }
+    if (widget.side != oldWidget.side && widget.side != _notifiedSide) {
+      final facing = _facingSide();
+      _notifiedSide = widget.side;
+      if (facing != widget.side ||
+          (_flipController.isAnimating &&
+              _animatingTargetSide != widget.side)) {
+        _animateFlipToSide(widget.side);
+      }
     }
     // Grid is a paint-only change; camera and swing state remain untouched.
   }
@@ -167,18 +223,120 @@ class _HangingPreviewState extends State<HangingPreview>
   }
 
   void _updateFinish(double angle) {
-    _finishPhase.value = (angle / Pendulum.maxAngle).clamp(-1.0, 1.0);
+    _finishPhase.value = _reduced
+        ? 0.0
+        : (angle / Pendulum.maxAngle * 0.7 + math.sin(_flipYaw) * 0.6).clamp(
+            -1.0,
+            1.0,
+          );
   }
 
-  void _reset() {
+  CardSide _facingSide() =>
+      math.cos(_flipYaw) >= 0 ? CardSide.front : CardSide.back;
+
+  void _syncFacingSide() {
+    final next = _facingSide();
+    if (next == _notifiedSide) return;
+    _notifiedSide = next;
+    widget.onSideChanged?.call(next);
+  }
+
+  void _onFlipStatus(AnimationStatus status) {
+    if (status == AnimationStatus.completed ||
+        status == AnimationStatus.dismissed) {
+      _animatingTargetSide = null;
+      _spinning = false;
+    }
+  }
+
+  void _onFlipTick() {
+    final t = _flipCurve.value;
+    _flipYaw = _flipStartYaw + (_flipTargetYaw - _flipStartYaw) * t;
+    final angle = _dragging ? _dragAngle : _swing.angle;
+    _updateFinish(angle);
+    if (!_spinning) {
+      final target = _animatingTargetSide;
+      if (target == null || _facingSide() == target) {
+        _syncFacingSide();
+      }
+    }
+    if (mounted) setState(() {});
+  }
+
+  double _nextYawForSide(double currentYaw, CardSide targetSide) {
+    final wantEven = targetSide == CardSide.front;
+    var k = (currentYaw / math.pi).floor() + 1;
+    if (k.isEven != wantEven) k++;
+    return k * math.pi;
+  }
+
+  void _animateFlipToSide(CardSide targetSide) {
+    final startYaw = _flipYaw;
+    final targetYaw = _nextYawForSide(startYaw, targetSide);
+    _flipController.stop();
+    _flipStartYaw = startYaw;
+    _flipTargetYaw = targetYaw;
+    _flipController.value = 0;
+    _animatingTargetSide = targetSide;
+    _spinning = false;
+    if (_reduced || !_visible) {
+      _animatingTargetSide = null;
+      _flipYaw = targetYaw;
+      _updateFinish(0);
+      if (_notifiedSide != targetSide) {
+        _notifiedSide = targetSide;
+        widget.onSideChanged?.call(targetSide);
+      }
+      if (mounted) setState(() {});
+      return;
+    }
+    _flipController
+      ..duration = const Duration(milliseconds: 520)
+      ..forward();
+  }
+
+  /// Flips the card smoothly by +π to reveal the opposite face.
+  void flip() {
+    final targetSide = _facingSide() == CardSide.front
+        ? CardSide.back
+        : CardSide.front;
+    _animateFlipToSide(targetSide);
+  }
+
+  /// Animates a full +2π double-flip spin on the cord (skipped under reduced
+  /// motion).
+  void spin360() {
+    if (_reduced || !_visible) return;
+    final startYaw = _flipYaw;
+    _flipController.stop();
+    _flipStartYaw = startYaw;
+    _flipTargetYaw = startYaw + 2 * math.pi;
+    _flipController.value = 0;
+    _animatingTargetSide = null;
+    _spinning = true;
+    _flipController
+      ..duration = const Duration(milliseconds: 950)
+      ..forward();
+  }
+
+  /// Resets swing, camera tilt, and flip rotation back to flat Front.
+  void reset() {
     _ticker.stop();
+    _flipController.stop();
     _last = null;
     _swing.reset();
     _frontView = true;
     _dragging = false;
     _dragAngle = 0;
     _cameraTilt = 0;
+    _flipYaw = 0;
+    _animatingTargetSide = null;
+    _spinning = false;
     _finishPhase.value = 0;
+    if (_notifiedSide != CardSide.front) {
+      _notifiedSide = CardSide.front;
+      widget.onSideChanged?.call(CardSide.front);
+    }
     setState(() {});
   }
 
@@ -186,6 +344,10 @@ class _HangingPreviewState extends State<HangingPreview>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _ticker.dispose();
+    _flipController
+      ..removeListener(_onFlipTick)
+      ..removeStatusListener(_onFlipStatus)
+      ..dispose();
     _finishPhase.dispose();
     _motionSub?.cancel();
     super.dispose();
@@ -211,13 +373,15 @@ class _HangingPreviewState extends State<HangingPreview>
         final aspect = cardSize.width / cardSize.height;
         final maxW = width * .83;
         final maxH = math.max(0, (height - 92) * .56);
-        final scale = math.min(maxW / cardSize.width, maxH / cardSize.height);
+        final zoom = widget.zoom.isFinite ? widget.zoom.clamp(0.3, 1.5) : 1.0;
+        final scale =
+            math.min(maxW / cardSize.width, maxH / cardSize.height) * zoom;
         final cardWidth = cardSize.width * scale;
         final cardHeight = cardSize.height * scale;
         assert(
           cardHeight == 0 || (cardWidth / cardHeight - aspect).abs() < 1e-9,
         );
-        final resetReserve = height < 410 ? 52.0 : 100.0;
+        final resetReserve = height < 410 ? 52.0 : 76.0;
         final bottomLimit = math.max(0.0, height - resetReserve);
         final top = math.max(
           28.0,
@@ -242,129 +406,119 @@ class _HangingPreviewState extends State<HangingPreview>
           tilt: tilt,
           reduceMotion: reduce,
           frontView: _frontView,
+          flipYaw: _flipYaw,
         );
+        final totalYaw =
+            (angle + tilt) * .76 + (reduce || _frontView ? 0 : -.21) + _flipYaw;
+        final isFrontFacing = math.cos(totalYaw) >= 0;
+        final activeFace = isFrontFacing
+            ? (_finishFace ?? widget.face)
+            : (_backFinishFace ?? widget.backFace ?? widget.face);
         final eyeletPoint = hangingEyeletPoint(
           pivot: endpoint,
           transform: cardTransform,
         );
-        return GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onPanStart: reduce
-              ? null
-              : (d) {
-                  _ticker.stop();
-                  _last = null;
-                  _dragging = true;
-                  _dragAngle = _swing.angle;
-                },
-          onPanUpdate: reduce
-              ? null
-              : (d) {
-                  final next =
-                      (_dragAngle + d.delta.dx / math.max(1, cardWidth) * 1.7)
-                          .clamp(-Pendulum.maxAngle, Pendulum.maxAngle);
-                  _dragAngle = next;
-                  _updateFinish(next);
-                  _cameraTilt =
-                      (_cameraTilt - d.delta.dy / math.max(1, cardHeight) * .45)
-                          .clamp(-.24, .24);
-                  setState(() {});
-                },
-          onPanEnd: reduce
-              ? null
-              : (d) {
-                  _dragging = false;
-                  _swing.angle = _dragAngle;
-                  _swing.velocity =
-                      (d.velocity.pixelsPerSecond.dx /
-                              math.max(1, cardWidth) *
-                              .13)
-                          .clamp(-1.35, 1.35);
-                  _cameraTilt = 0;
-                  _start();
-                },
-          onPanCancel: reduce
-              ? null
-              : () {
-                  _dragging = false;
-                  _swing.angle = _dragAngle;
-                  _swing.velocity = 0;
-                  _cameraTilt = 0;
-                  _start();
-                },
-          child: Stack(
-            clipBehavior: Clip.hardEdge,
-            children: [
-              Positioned.fill(
-                child: CustomPaint(
-                  foregroundPainter: _RoomPainter(grid: widget.grid),
-                  child: const DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                        colors: [
-                          Color(0xffeeeeef),
-                          Color(0xffd7d8da),
-                          Color(0xffc9cacc),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              Positioned.fill(
-                child: CustomPaint(painter: _CordPainter(end: eyeletPoint)),
-              ),
-              Positioned(
-                left: endpoint.dx - cardWidth / 2,
-                top: endpoint.dy,
-                width: cardWidth,
-                height: cardHeight,
-                child: Transform(
-                  key: const Key('hanging-card'),
-                  alignment: Alignment.topCenter,
-                  transform: cardTransform,
-                  child: _CardSlab(
-                    width: cardWidth,
-                    height: cardHeight,
-                    cardSize: cardSize,
-                    face: _finishFace ?? widget.face,
-                  ),
-                ),
-              ),
-              Positioned(
-                left: width * .5 - 95,
-                bottom: height < 410 ? 4 : 18,
-                width: 190,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Material(
-                      color: Colors.white.withValues(alpha: .88),
-                      shape: const CircleBorder(),
-                      elevation: 5,
-                      child: IconButton(
-                        tooltip: 'Reset card swing',
-                        onPressed: _reset,
-                        icon: const Icon(Icons.refresh_rounded, size: 25),
-                        color: const Color(0xff191a1d),
-                      ),
-                    ),
-                    if (height >= 410) const SizedBox(height: 8),
-                    if (height >= 410)
-                      Text(
-                        reduce ? 'Still preview' : 'Drag to swing',
-                        style: const TextStyle(
-                          color: Color(0xff4b4b4e),
-                          fontSize: 14,
-                          fontWeight: FontWeight.w500,
+        return Semantics(
+          label: reduce ? 'Still preview' : null,
+          child: MouseRegion(
+            cursor: reduce
+                ? SystemMouseCursors.basic
+                : (_dragging
+                      ? SystemMouseCursors.grabbing
+                      : SystemMouseCursors.grab),
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onPanStart: reduce
+                  ? null
+                  : (d) {
+                      _ticker.stop();
+                      _last = null;
+                      setState(() => _dragging = true);
+                      _dragAngle = _swing.angle;
+                    },
+              onPanUpdate: reduce
+                  ? null
+                  : (d) {
+                      final next =
+                          (_dragAngle +
+                                  d.delta.dx / math.max(1, cardWidth) * 1.7)
+                              .clamp(-Pendulum.maxAngle, Pendulum.maxAngle);
+                      _dragAngle = next;
+                      _updateFinish(next);
+                      _cameraTilt =
+                          (_cameraTilt -
+                                  d.delta.dy / math.max(1, cardHeight) * .45)
+                              .clamp(-.24, .24);
+                      setState(() {});
+                    },
+              onPanEnd: reduce
+                  ? null
+                  : (d) {
+                      setState(() => _dragging = false);
+                      _swing.angle = _dragAngle;
+                      _swing.velocity =
+                          (d.velocity.pixelsPerSecond.dx /
+                                  math.max(1, cardWidth) *
+                                  .13)
+                              .clamp(-1.35, 1.35);
+                      _cameraTilt = 0;
+                      _start();
+                    },
+              onPanCancel: reduce
+                  ? null
+                  : () {
+                      setState(() => _dragging = false);
+                      _swing.angle = _dragAngle;
+                      _swing.velocity = 0;
+                      _cameraTilt = 0;
+                      _start();
+                    },
+              child: Stack(
+                clipBehavior: Clip.hardEdge,
+                children: [
+                  Positioned.fill(
+                    child: CustomPaint(
+                      foregroundPainter: _RoomPainter(grid: widget.grid),
+                      child: const DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                            colors: [
+                              Color(0xffeeeeef),
+                              Color(0xffd7d8da),
+                              Color(0xffc9cacc),
+                            ],
+                          ),
                         ),
                       ),
-                  ],
-                ),
+                    ),
+                  ),
+                  Positioned.fill(
+                    child: CustomPaint(painter: _CordPainter(end: eyeletPoint)),
+                  ),
+                  Positioned(
+                    left: endpoint.dx - cardWidth / 2,
+                    top: endpoint.dy,
+                    width: cardWidth,
+                    height: cardHeight,
+                    child: Transform(
+                      key: const Key('hanging-card'),
+                      alignment: Alignment.topCenter,
+                      transform: cardTransform,
+                      child: _CardSlab(
+                        width: cardWidth,
+                        height: cardHeight,
+                        cardSize: cardSize,
+                        face: activeFace,
+                        isFrontFacing: isFrontFacing,
+                        isFoil: widget.isFoil,
+                      ),
+                    ),
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
         );
       },
@@ -378,80 +532,96 @@ class _CardSlab extends StatelessWidget {
     required this.height,
     required this.cardSize,
     required this.face,
+    required this.isFrontFacing,
+    required this.isFoil,
   });
   final double width, height;
   final Size cardSize;
   final Widget face;
+  final bool isFrontFacing;
+  final bool isFoil;
+
   @override
-  Widget build(BuildContext context) => Stack(
-    clipBehavior: Clip.none,
-    children: [
-      Positioned(
-        left: 5,
-        top: 5,
-        right: -2,
-        bottom: -3,
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: const Color(0xff762a10),
-            borderRadius: BorderRadius.circular(
-              math.min(width, height) * 34 / 480,
-            ),
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0x3d171717),
-                blurRadius: 17,
-                offset: Offset(2, 12),
-              ),
-            ],
+  Widget build(BuildContext context) {
+    final radius = math.min(width, height) * 34 / 480;
+    final faceContent = ClipRRect(
+      borderRadius: BorderRadius.circular(radius),
+      child: SizedBox(
+        width: width,
+        height: height,
+        child: FittedBox(
+          fit: BoxFit.fill,
+          child: SizedBox(
+            width: cardSize.width,
+            height: cardSize.height,
+            child: RepaintBoundary(child: face),
           ),
         ),
       ),
-      ClipRRect(
-        borderRadius: BorderRadius.circular(math.min(width, height) * 34 / 480),
-        child: SizedBox(
-          width: width,
-          height: height,
-          child: FittedBox(
-            fit: BoxFit.fill,
-            child: SizedBox(
-              width: cardSize.width,
-              height: cardSize.height,
-              child: RepaintBoundary(child: face),
-            ),
-          ),
-        ),
-      ),
-      Positioned.fill(
-        child: IgnorePointer(
+    );
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        Positioned(
+          left: isFrontFacing ? 5 : -2,
+          top: 5,
+          right: isFrontFacing ? -2 : 5,
+          bottom: -3,
           child: DecoratedBox(
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(
-                math.min(width, height) * 34 / 480,
+              color: isFoil ? const Color(0xff762a10) : const Color(0xff3f3f46),
+              borderRadius: BorderRadius.circular(radius),
+              boxShadow: const [
+                BoxShadow(
+                  color: Color(0x3d171717),
+                  blurRadius: 17,
+                  offset: Offset(2, 12),
+                ),
+              ],
+            ),
+          ),
+        ),
+        isFrontFacing
+            ? faceContent
+            : Transform(
+                alignment: Alignment.center,
+                transform: Matrix4.rotationY(math.pi),
+                child: faceContent,
               ),
-              border: Border.all(color: const Color(0x77905331), width: 1),
-              gradient: const LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [
-                  Color(0x19ffffff),
-                  Color(0x00000000),
-                  Color(0x14000000),
-                ],
+        Positioned.fill(
+          child: IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(radius),
+                border: Border.all(
+                  color: isFoil
+                      ? const Color(0x77905331)
+                      : const Color(0x3318181b),
+                  width: 1,
+                ),
+                gradient: const LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    Color(0x19ffffff),
+                    Color(0x00000000),
+                    Color(0x14000000),
+                  ],
+                ),
               ),
             ),
           ),
         ),
-      ),
-      Positioned(
-        left: width / 2 - 18,
-        top: -27,
-        width: 36,
-        height: 42,
-        child: _Clip(),
-      ),
-    ],
-  );
+        Positioned(
+          left: width / 2 - 18,
+          top: -27,
+          width: 36,
+          height: 42,
+          child: _Clip(),
+        ),
+      ],
+    );
+  }
 }
 
 class _Clip extends StatelessWidget {

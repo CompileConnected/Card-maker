@@ -1,6 +1,5 @@
 import 'dart:io';
 
-import 'package:cardmaker/storage/local_card_store.dart';
 import 'package:cardmaker/storage/local_card_store_io.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -22,6 +21,8 @@ void main() {
     expect(await storeAt(root).readAll(), isEmpty);
   });
 
+  const primaryKey = '00000000000000000000000000000001';
+
   test(
     'creates the support folder and preserves the entire opaque snapshot',
     () async {
@@ -29,16 +30,19 @@ void main() {
       final store = storeAt(nested);
       final snapshot = '{"version":1,"image":"${'x' * (8 * 1024 * 1024)}"}';
 
-      await store.write(snapshot);
+      await store.write(snapshot, key: primaryKey);
 
-      expect(await store.readAll(), {legacyCardKey: snapshot});
-      expect(await File('${nested.path}/card.snapshot').exists(), isTrue);
+      expect(await store.readAll(), {primaryKey: snapshot});
+      expect(
+        await File('${nested.path}/card-$primaryKey.snapshot').exists(),
+        isTrue,
+      );
     },
   );
 
   test('a failed replacement preserves the previous snapshot', () async {
     final store = storeAt(root);
-    await store.write('previous');
+    await store.write('previous', key: primaryKey);
     final failingStore = ApplicationSupportCardStore(
       directoryProvider: () async => root,
       replaceFile: (temporary, destination) => throw FileSystemException(
@@ -47,8 +51,11 @@ void main() {
       ),
     );
 
-    await expectLater(failingStore.write('replacement'), throwsA(anything));
-    expect(await store.readAll(), {legacyCardKey: 'previous'});
+    await expectLater(
+      failingStore.write('replacement', key: primaryKey),
+      throwsA(anything),
+    );
+    expect(await store.readAll(), {primaryKey: 'previous'});
     expect(
       root.listSync().where((entity) => entity.path.endsWith('.tmp')),
       isEmpty,
@@ -58,14 +65,14 @@ void main() {
   test(
     'invalid UTF-8 is represented as corruption and can be recovered',
     () async {
-      final file = File('${root.path}/card.snapshot');
+      final file = File('${root.path}/card-$primaryKey.snapshot');
       await file.writeAsBytes([0xff, 0xfe]);
       final store = storeAt(root);
 
-      expect(await store.readAll(), {legacyCardKey: isNull});
+      expect(await store.readAll(), {primaryKey: isNull});
       expect(await file.readAsBytes(), [0xff, 0xfe]);
-      await store.write('recovered');
-      expect(await store.readAll(), {legacyCardKey: 'recovered'});
+      await store.write('recovered', key: primaryKey);
+      expect(await store.readAll(), {primaryKey: 'recovered'});
     },
   );
 
@@ -74,35 +81,27 @@ void main() {
     () async {
       final store = storeAt(root);
       await Future.wait([
-        store.write('first'),
-        store.write('second'),
-        store.write('third'),
+        store.write('first', key: primaryKey),
+        store.write('second', key: primaryKey),
+        store.write('third', key: primaryKey),
       ]);
 
-      expect(await store.readAll(), {legacyCardKey: 'third'});
+      expect(await store.readAll(), {primaryKey: 'third'});
     },
   );
 
-  test('seeds the legacy slot and keeps card records independent', () async {
-    final legacy = File('${root.path}/card.snapshot');
-    await legacy.writeAsString('existing design');
+  test('keeps card records independent and sorted by key', () async {
     final store = storeAt(root);
     const first = '0123456789abcdef0123456789abcdef';
     const second = 'fedcba9876543210fedcba9876543210';
 
-    expect(await store.readAll(), {legacyCardKey: 'existing design'});
     await store.write('first card', key: first);
     await store.write('second card', key: second);
     final seeded = await store.readAll();
-    expect(seeded, {
-      legacyCardKey: 'existing design',
-      first: 'first card',
-      second: 'second card',
-    });
-    expect(seeded.keys.toList(), [legacyCardKey, first, second]);
+    expect(seeded, {first: 'first card', second: 'second card'});
+    expect(seeded.keys.toList(), [first, second]);
     await store.write('replaced first', key: first);
     expect(await store.readAll(), {
-      legacyCardKey: 'existing design',
       first: 'replaced first',
       second: 'second card',
     });
@@ -110,34 +109,22 @@ void main() {
 
   test('rejects unsafe keys before touching storage', () async {
     final store = storeAt(root);
-    for (final key in ['../escape', 'A' * 32, 'short', '']) {
+    for (final key in ['current', '../escape', 'A' * 32, 'short', '']) {
       await expectLater(store.write('unsafe', key: key), throwsArgumentError);
     }
     expect(await store.readAll(), isEmpty);
   });
 
-  test('deletes one non-legacy record and keeps other keys intact', () async {
+  test('deletes one record and keeps other keys intact', () async {
     final store = storeAt(root);
     const first = '0123456789abcdef0123456789abcdef';
     const second = 'fedcba9876543210fedcba9876543210';
-    await store.write('legacy', key: legacyCardKey);
     await store.write('first', key: first);
     await store.write('second', key: second);
 
     await store.delete(first);
 
-    expect(await store.readAll(), {legacyCardKey: 'legacy', second: 'second'});
-  });
-
-  test('deletes the legacy record and keeps other keys intact', () async {
-    final store = storeAt(root);
-    const other = '0123456789abcdef0123456789abcdef';
-    await store.write('legacy');
-    await store.write('other', key: other);
-
-    await store.delete(legacyCardKey);
-
-    expect(await store.readAll(), {other: 'other'});
+    expect(await store.readAll(), {second: 'second'});
   });
 
   test('deleting a missing record is a no-op', () async {
@@ -150,7 +137,7 @@ void main() {
 
   test('delete rejects unsafe keys before touching storage', () async {
     final store = storeAt(root);
-    for (final key in ['../escape', 'A' * 32, 'short', '']) {
+    for (final key in ['current', '../escape', 'A' * 32, 'short', '']) {
       await expectLater(store.delete(key), throwsArgumentError);
     }
     expect(await store.readAll(), isEmpty);

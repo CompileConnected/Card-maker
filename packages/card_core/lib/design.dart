@@ -111,11 +111,121 @@ String? validateCardDimensions(double widthMm, double heightMm) {
 /// The kind of content drawn by a [CardLayer].
 enum LayerKind { name, role, email, text, image, emblem, qr }
 
+extension LayerKindTextContent on LayerKind {
+  bool get hasTextContent => switch (this) {
+    LayerKind.name ||
+    LayerKind.role ||
+    LayerKind.email ||
+    LayerKind.text => true,
+    LayerKind.image || LayerKind.emblem || LayerKind.qr => false,
+  };
+}
+
 enum QrContentMode { text, contact }
 
 enum CardTemplate { horizontal, vertical, blank }
 
 const defaultCardColor = 0xffff571b;
+
+class _TemplateLayout {
+  const _TemplateLayout({
+    required this.backgroundColor,
+    required this.textColor,
+    required this.emailColor,
+    required this.accentColor,
+    required this.label,
+    required this.labelX,
+    required this.labelY,
+    required this.labelWidth,
+    required this.labelFontSize,
+    required this.markX,
+    required this.markY,
+    required this.markSize,
+    required this.nameX,
+    required this.nameY,
+    required this.nameWidth,
+    required this.nameHeight,
+    required this.nameFontSize,
+    required this.nameFontFamily,
+    required this.roleY,
+    required this.roleFontSize,
+    required this.emailY,
+    required this.emailFontSize,
+  });
+
+  final int backgroundColor;
+  final int textColor;
+  final int emailColor;
+  final int accentColor;
+  final String label;
+  final double labelX;
+  final double labelY;
+  final double labelWidth;
+  final double labelFontSize;
+  final double markX;
+  final double markY;
+  final double markSize;
+  final double nameX;
+  final double nameY;
+  final double nameWidth;
+  final double nameHeight;
+  final double nameFontSize;
+  final String nameFontFamily;
+  final double roleY;
+  final double roleFontSize;
+  final double emailY;
+  final double emailFontSize;
+}
+
+const _horizontalTemplateLayout = _TemplateLayout(
+  backgroundColor: 0xff102b3a,
+  textColor: 0xfff5f4ef,
+  emailColor: 0xffc4d4d2,
+  accentColor: 0xff9bd9c5,
+  label: 'INDEPENDENT STUDIO',
+  labelX: 56,
+  labelY: 52,
+  labelWidth: 440,
+  labelFontSize: 19,
+  markX: 702,
+  markY: 54,
+  markSize: 82,
+  nameX: 56,
+  nameY: 164,
+  nameWidth: 626,
+  nameHeight: 92,
+  nameFontSize: 70,
+  nameFontFamily: 'DM Sans',
+  roleY: 274,
+  roleFontSize: 32,
+  emailY: 354,
+  emailFontSize: 23,
+);
+
+const _verticalTemplateLayout = _TemplateLayout(
+  backgroundColor: 0xfff2eee5,
+  textColor: 0xff183e38,
+  emailColor: 0xff42675f,
+  accentColor: 0xffbd5e41,
+  label: 'FIELDWORK STUDIO',
+  labelX: 52,
+  labelY: 56,
+  labelWidth: 376,
+  labelFontSize: 18,
+  markX: 336,
+  markY: 706,
+  markSize: 88,
+  nameX: 52,
+  nameY: 132,
+  nameWidth: 376,
+  nameHeight: 150,
+  nameFontSize: 63,
+  nameFontFamily: 'Playfair Display',
+  roleY: 304,
+  roleFontSize: 30,
+  emailY: 662,
+  emailFontSize: 23,
+);
 
 /// Default physical dimensions used when creating a card from a template.
 CardDimensions defaultDimensionsFor(CardTemplate template) =>
@@ -153,6 +263,7 @@ class CardLayer {
   final double fontSize;
   final String? fontFamily;
   final bool bold;
+  final bool italic;
   final String? imageId;
   final int color;
   final double opacity;
@@ -177,6 +288,7 @@ class CardLayer {
     this.fontSize = 24,
     String? fontFamily,
     this.bold = false,
+    this.italic = false,
     this.imageId,
     this.color = 0xff1e1e1e,
     this.opacity = 1,
@@ -204,6 +316,7 @@ class CardLayer {
     double? fontSize,
     String? fontFamily,
     bool? bold,
+    bool? italic,
     String? imageId,
     int? color,
     double? opacity,
@@ -223,6 +336,7 @@ class CardLayer {
     fontSize: fontSize ?? this.fontSize,
     fontFamily: fontFamily ?? this.fontFamily,
     bold: bold ?? this.bold,
+    italic: italic ?? this.italic,
     imageId: imageId ?? this.imageId,
     color: color ?? this.color,
     opacity: opacity ?? this.opacity,
@@ -249,6 +363,7 @@ class CardLayer {
       other.fontSize == fontSize &&
       other.fontFamily == fontFamily &&
       other.bold == bold &&
+      other.italic == italic &&
       other.imageId == imageId &&
       other.color == color &&
       other.opacity == opacity &&
@@ -270,6 +385,7 @@ class CardLayer {
     fontSize,
     fontFamily,
     bold,
+    italic,
     imageId,
     color,
     opacity,
@@ -281,7 +397,82 @@ class CardLayer {
   );
 }
 
-/// An immutable draft design. Geometry is kept inside the fixed card face.
+/// Maximum size multiplier for image layers so they can be zoomed past the
+/// card edges while clipped to the card face.
+const double maxImageOverflowScale = 4.0;
+
+/// Minimum visible overlap (in logical card pixels) retained when dragging an
+/// overflowing image layer past a card edge.
+const double minImageVisibleEdge = 12.0;
+
+/// Anchor range for a layer frame, expressed in the card's unrotated axes.
+class CardLayerAnchorBounds {
+  final double minX;
+  final double maxX;
+  final double minY;
+  final double maxY;
+
+  const CardLayerAnchorBounds({
+    required this.minX,
+    required this.maxX,
+    required this.minY,
+    required this.maxY,
+  });
+
+  /// Calculates bounds from the rotated frame's projections relative to its
+  /// unrotated top-left anchor. Text may use the whole frame for alignment, so
+  /// its anchor can move far enough for any point in that frame to reach a
+  /// card edge. Image layers may overflow and zoom past the card while keeping
+  /// a small grabbable overlap inside. Other non-text layers stay inside.
+  factory CardLayerAnchorBounds.forGeometry({
+    required LayerKind kind,
+    required double width,
+    required double height,
+    required double rotation,
+    required double cardWidth,
+    required double cardHeight,
+  }) {
+    if (kind == LayerKind.image) {
+      final overlapX = math.min(minImageVisibleEdge, width);
+      final overlapY = math.min(minImageVisibleEdge, height);
+      return CardLayerAnchorBounds(
+        minX: -width + overlapX,
+        maxX: cardWidth - overlapX,
+        minY: -height + overlapY,
+        maxY: cardHeight - overlapY,
+      );
+    }
+    if (!kind.hasTextContent) {
+      return CardLayerAnchorBounds(
+        minX: 0,
+        maxX: cardWidth - width,
+        minY: 0,
+        maxY: cardHeight - height,
+      );
+    }
+
+    final projectedWidth =
+        math.cos(rotation).abs() * width + math.sin(rotation).abs() * height;
+    final projectedHeight =
+        math.sin(rotation).abs() * width + math.cos(rotation).abs() * height;
+    final minOffsetX = (width - projectedWidth) / 2;
+    final maxOffsetX = minOffsetX + projectedWidth;
+    final minOffsetY = (height - projectedHeight) / 2;
+    final maxOffsetY = minOffsetY + projectedHeight;
+    return CardLayerAnchorBounds(
+      minX: -maxOffsetX,
+      maxX: cardWidth - minOffsetX,
+      minY: -maxOffsetY,
+      maxY: cardHeight - minOffsetY,
+    );
+  }
+
+  bool contains(double x, double y) =>
+      x >= minX && x <= maxX && y >= minY && y <= maxY;
+}
+
+/// An immutable draft design. Non-text frames stay inside the face; text
+/// alignment frames may extend so their visible glyphs remain movable.
 class CardDesign {
   static const blankPlaceholderName = 'Your Name';
   static const blankPlaceholderRole = 'Your Role';
@@ -292,19 +483,26 @@ class CardDesign {
   final CardDimensions dimensions;
 
   final String contactId;
+  final String contactPhone;
   final CardEdition edition;
   final int frontColor;
   final int backColor;
+  final String? frontBackgroundImageId;
+  final String? backBackgroundImageId;
 
   CardDesign(
     Iterable<CardLayer> layers, {
     this.contactId = 'sample-card',
+    String contactPhone = '',
     this.edition = CardEdition.classic,
     this.dimensions = CardDimensions.usBusiness,
     Iterable<CardLayer> backLayers = const [],
     this.frontColor = defaultCardColor,
     this.backColor = defaultCardColor,
-  }) : layers = _validatedLayers(layers, dimensions),
+    this.frontBackgroundImageId,
+    this.backBackgroundImageId,
+  }) : contactPhone = contactPhone.trim(),
+       layers = _validatedLayers(layers, dimensions),
        backLayers = _validatedLayers(backLayers, dimensions) {
     if (contactId.trim().isEmpty) {
       throw ArgumentError.value(contactId, 'contactId', 'Must not be blank');
@@ -332,32 +530,67 @@ class CardDesign {
   int colorFor(CardSide side) =>
       side == CardSide.front ? frontColor : backColor;
 
+  String? backgroundImageIdFor(CardSide side) =>
+      side == CardSide.front ? frontBackgroundImageId : backBackgroundImageId;
+
   CardDesign withColor(CardSide side, int argb) => CardDesign(
     layers,
     backLayers: backLayers,
     contactId: contactId,
+    contactPhone: contactPhone,
     edition: edition,
     dimensions: dimensions,
     frontColor: side == CardSide.front ? argb : frontColor,
     backColor: side == CardSide.back ? argb : backColor,
+    frontBackgroundImageId: frontBackgroundImageId,
+    backBackgroundImageId: backBackgroundImageId,
   );
+
+  CardDesign withBackgroundImage(CardSide side, String? imageId) {
+    final normalized = imageId == null || imageId.trim().isEmpty
+        ? null
+        : imageId;
+    return CardDesign(
+      layers,
+      backLayers: backLayers,
+      contactId: contactId,
+      contactPhone: contactPhone,
+      edition: edition,
+      dimensions: dimensions,
+      frontColor: frontColor,
+      backColor: backColor,
+      frontBackgroundImageId: side == CardSide.front
+          ? normalized
+          : frontBackgroundImageId,
+      backBackgroundImageId: side == CardSide.back
+          ? normalized
+          : backBackgroundImageId,
+    );
+  }
 
   CardDesign copyWith({
     Iterable<CardLayer>? layers,
     Iterable<CardLayer>? backLayers,
     String? contactId,
+    String? contactPhone,
     CardEdition? edition,
     CardDimensions? dimensions,
     int? frontColor,
     int? backColor,
+    String? frontBackgroundImageId,
+    String? backBackgroundImageId,
   }) => CardDesign(
     layers ?? this.layers,
     backLayers: backLayers ?? this.backLayers,
     contactId: contactId ?? this.contactId,
+    contactPhone: contactPhone ?? this.contactPhone,
     edition: edition ?? this.edition,
     dimensions: dimensions ?? this.dimensions,
     frontColor: frontColor ?? this.frontColor,
     backColor: backColor ?? this.backColor,
+    frontBackgroundImageId:
+        frontBackgroundImageId ?? this.frontBackgroundImageId,
+    backBackgroundImageId: backBackgroundImageId ?? this.backBackgroundImageId,
   );
 
   String qrPayloadFor(CardLayer layer) {
@@ -389,58 +622,150 @@ class CardDesign {
         resolvedDimensions.orientation == CardOrientation.vertical;
     final width = resolvedDimensions.logicalWidth;
     final height = resolvedDimensions.logicalHeight;
-    final scaleX = width / (isPortrait ? cardDesignHeight : cardDesignWidth);
-    final scaleY = height / (isPortrait ? cardDesignWidth : cardDesignHeight);
+    final canvasWidth = isPortrait ? cardDesignHeight : cardDesignWidth;
+    final canvasHeight = isPortrait ? cardDesignWidth : cardDesignHeight;
+    final scaleX = width / canvasWidth;
+    final scaleY = height / canvasHeight;
+    final layout = template == CardTemplate.blank
+        ? null
+        : isPortrait
+        ? _verticalTemplateLayout
+        : _horizontalTemplateLayout;
     final color = backgroundColor == null
-        ? defaultCardColor
+        ? (layout?.backgroundColor ?? defaultCardColor)
         : parseCardColor(backgroundColor);
-    final isBlank = template == CardTemplate.blank;
-    final name = CardLayer(
-      id: '$contactId-name',
-      kind: LayerKind.name,
-      x: 48 * scaleX,
-      y: (isPortrait ? 270 : 78) * scaleY,
-      width: width - 96 * scaleX,
-      height: 104 * scaleY,
-      text: blankPlaceholderName,
-      fontSize: 76,
-      bold: true,
-      align: LayerAlign.center,
-      hidden: isBlank,
-    );
+    final layers = layout == null
+        ? _blankTemplateLayers(contactId, isPortrait, width, scaleX, scaleY)
+        : _templateLayers(contactId, layout, scaleX, scaleY);
+
     return CardDesign(
-      [
-        name,
-        CardLayer(
-          id: '$contactId-role',
-          kind: LayerKind.role,
-          x: 48 * scaleX,
-          y: (isPortrait ? 390 : 190) * scaleY,
-          width: width - 96 * scaleX,
-          height: 58 * scaleY,
-          text: blankPlaceholderRole,
-          fontSize: 36,
-          align: LayerAlign.center,
-          hidden: isBlank,
-        ),
-        CardLayer(
-          id: '$contactId-email',
-          kind: LayerKind.email,
-          x: 48 * scaleX,
-          y: (isPortrait ? 480 : 300) * scaleY,
-          width: width - 96 * scaleX,
-          height: 52 * scaleY,
-          text: blankPlaceholderEmail,
-          fontSize: 28,
-          align: LayerAlign.center,
-          hidden: isBlank,
-        ),
-      ],
+      layers,
       contactId: contactId,
       dimensions: resolvedDimensions,
       frontColor: color,
       backColor: color,
     );
+  }
+
+  static List<CardLayer> _templateLayers(
+    String contactId,
+    _TemplateLayout layout,
+    double scaleX,
+    double scaleY,
+  ) => [
+    CardLayer(
+      id: '$contactId-label',
+      kind: LayerKind.text,
+      x: layout.labelX * scaleX,
+      y: layout.labelY * scaleY,
+      width: layout.labelWidth * scaleX,
+      height: 34 * scaleY,
+      text: layout.label,
+      fontSize: layout.labelFontSize,
+      fontFamily: 'DM Sans',
+      bold: true,
+      color: layout.accentColor,
+    ),
+    CardLayer(
+      id: '$contactId-mark',
+      kind: LayerKind.emblem,
+      x: layout.markX * scaleX,
+      y: layout.markY * scaleY,
+      width: layout.markSize * scaleX,
+      height: layout.markSize * scaleY,
+      color: layout.accentColor,
+    ),
+    CardLayer(
+      id: '$contactId-name',
+      kind: LayerKind.name,
+      x: layout.nameX * scaleX,
+      y: layout.nameY * scaleY,
+      width: layout.nameWidth * scaleX,
+      height: layout.nameHeight * scaleY,
+      text: blankPlaceholderName,
+      fontSize: layout.nameFontSize,
+      fontFamily: layout.nameFontFamily,
+      bold: true,
+      color: layout.textColor,
+      align: LayerAlign.left,
+    ),
+    CardLayer(
+      id: '$contactId-role',
+      kind: LayerKind.role,
+      x: layout.nameX * scaleX,
+      y: layout.roleY * scaleY,
+      width: layout.nameWidth * scaleX,
+      height: 56 * scaleY,
+      text: blankPlaceholderRole,
+      fontSize: layout.roleFontSize,
+      fontFamily: 'DM Sans',
+      color: layout.textColor,
+      align: LayerAlign.left,
+    ),
+    CardLayer(
+      id: '$contactId-email',
+      kind: LayerKind.email,
+      x: layout.nameX * scaleX,
+      y: layout.emailY * scaleY,
+      width: layout.nameWidth * scaleX,
+      height: 44 * scaleY,
+      text: blankPlaceholderEmail,
+      fontSize: layout.emailFontSize,
+      fontFamily: 'DM Sans',
+      color: layout.emailColor,
+      align: LayerAlign.left,
+    ),
+  ];
+
+  static List<CardLayer> _blankTemplateLayers(
+    String contactId,
+    bool isPortrait,
+    double width,
+    double scaleX,
+    double scaleY,
+  ) {
+    final left = 48 * scaleX;
+    final contentWidth = width - 96 * scaleX;
+
+    return [
+      CardLayer(
+        id: '$contactId-name',
+        kind: LayerKind.name,
+        x: left,
+        y: (isPortrait ? 270 : 78) * scaleY,
+        width: contentWidth,
+        height: 104 * scaleY,
+        text: blankPlaceholderName,
+        fontSize: 76,
+        bold: true,
+        align: LayerAlign.center,
+        hidden: true,
+      ),
+      CardLayer(
+        id: '$contactId-role',
+        kind: LayerKind.role,
+        x: left,
+        y: (isPortrait ? 390 : 190) * scaleY,
+        width: contentWidth,
+        height: 58 * scaleY,
+        text: blankPlaceholderRole,
+        fontSize: 36,
+        align: LayerAlign.center,
+        hidden: true,
+      ),
+      CardLayer(
+        id: '$contactId-email',
+        kind: LayerKind.email,
+        x: left,
+        y: (isPortrait ? 480 : 300) * scaleY,
+        width: contentWidth,
+        height: 52 * scaleY,
+        text: blankPlaceholderEmail,
+        fontSize: 28,
+        align: LayerAlign.center,
+        hidden: true,
+      ),
+    ];
   }
 
   /// Whether the hidden required contact fields still contain blank defaults.
@@ -451,8 +776,7 @@ class CardDesign {
     return requiredLayers.length == 3 &&
         requiredLayers.every((layer) => layer.hidden) &&
         (_requiredText(LayerKind.name) == blankPlaceholderName ||
-            _requiredText(LayerKind.role) == blankPlaceholderRole ||
-            _requiredText(LayerKind.email) == blankPlaceholderEmail);
+            _requiredText(LayerKind.role) == blankPlaceholderRole);
   }
 
   factory CardDesign.sample() => CardDesign([
@@ -513,13 +837,15 @@ class CardDesign {
     name: _requiredText(LayerKind.name),
     role: _requiredText(LayerKind.role),
     email: _requiredText(LayerKind.email),
+    phone: contactPhone,
   );
 
   String _requiredText(LayerKind kind) {
     final matches = layers.where((layer) => layer.kind == kind);
+    if (matches.isEmpty) return '';
     if (matches.length != 1) {
       throw FormatException(
-        'Design must contain exactly one ${kind.name} layer.',
+        'Design must contain at most one ${kind.name} layer.',
       );
     }
     return matches.single.text;
@@ -553,10 +879,13 @@ class CardDesign {
         side == CardSide.front ? nextLayers : layers,
         backLayers: side == CardSide.back ? nextLayers : backLayers,
         contactId: contactId,
+        contactPhone: contactPhone,
         edition: edition,
         dimensions: dimensions,
         frontColor: frontColor,
         backColor: backColor,
+        frontBackgroundImageId: frontBackgroundImageId,
+        backBackgroundImageId: backBackgroundImageId,
       );
 
   /// Returns this design with [edition] selected.
@@ -565,11 +894,14 @@ class CardDesign {
       : CardDesign(
           layers,
           contactId: contactId,
+          contactPhone: contactPhone,
           edition: edition,
           dimensions: dimensions,
           backLayers: backLayers,
           frontColor: frontColor,
           backColor: backColor,
+          frontBackgroundImageId: frontBackgroundImageId,
+          backBackgroundImageId: backBackgroundImageId,
         );
 
   CardDesign replace(CardLayer layer) => replaceOn(CardSide.front, layer);
@@ -607,13 +939,6 @@ class CardDesign {
     final currentLayers = layersFor(side);
     final layer = findOn(side, id);
     if (layer == null) return this;
-    if (layer.requiredContact) {
-      throw ArgumentError.value(
-        id,
-        'id',
-        'Required contact layers cannot be removed',
-      );
-    }
     return withLayers(side, currentLayers.where((item) => item.id != id));
   }
 
@@ -654,10 +979,13 @@ class CardDesign {
       resized(layers),
       backLayers: resized(backLayers),
       contactId: contactId,
+      contactPhone: contactPhone,
       edition: edition,
       dimensions: next,
       frontColor: frontColor,
       backColor: backColor,
+      frontBackgroundImageId: frontBackgroundImageId,
+      backBackgroundImageId: backBackgroundImageId,
     );
   }
 
@@ -674,13 +1002,8 @@ class CardDesign {
       if (!ids.add(layer.id)) {
         throw ArgumentError.value(layer.id, 'layer.id', 'Duplicate layer ID');
       }
-      if (layer.hidden && !layer.requiredContact) {
-        throw ArgumentError.value(
-          layer.id,
-          'layer.hidden',
-          'Only required contact layers may be hidden',
-        );
-      }
+      // All layers may be hidden on the card face; hidden required contact
+      // fields keep their values for export and QR generation.
       result.add(_bounded(layer, dimensions));
     }
     return List.unmodifiable(result);
@@ -691,23 +1014,40 @@ class CardDesign {
         value.isFinite ? value : fallback;
     double extent(double value, double limit) =>
         value.isFinite && value > 0 ? math.min(value, limit) : 1;
-    var width = extent(layer.width, dimensions.logicalWidth);
-    var height = extent(layer.height, dimensions.logicalHeight);
+    final sizeMultiplier = layer.kind == LayerKind.image
+        ? maxImageOverflowScale
+        : 1.0;
+    var width = extent(layer.width, dimensions.logicalWidth * sizeMultiplier);
+    var height = extent(
+      layer.height,
+      dimensions.logicalHeight * sizeMultiplier,
+    );
     if (layer.kind == LayerKind.qr) {
       final size = math.min(width, height);
       width = size;
       height = size;
     }
+    // Text's alignment frame can be larger than its visible footprint. Use
+    // pure-Dart rotated frame projections so selection and v4 persistence can
+    // keep the painted text at a card edge without measuring Flutter text.
+    final rotation = finite(layer.rotation, 0);
+    final anchorBounds = CardLayerAnchorBounds.forGeometry(
+      kind: layer.kind,
+      width: width,
+      height: height,
+      rotation: rotation,
+      cardWidth: dimensions.logicalWidth,
+      cardHeight: dimensions.logicalHeight,
+    );
     final x = finite(
       layer.x,
       0,
-    ).clamp(0, dimensions.logicalWidth - width).toDouble();
+    ).clamp(anchorBounds.minX, anchorBounds.maxX).toDouble();
     final y = finite(
       layer.y,
       0,
-    ).clamp(0, dimensions.logicalHeight - height).toDouble();
+    ).clamp(anchorBounds.minY, anchorBounds.maxY).toDouble();
     final opacity = finite(layer.opacity, 1).clamp(0, 1).toDouble();
-    final rotation = finite(layer.rotation, 0);
     final bounded = layer.copyWith(
       x: x,
       y: y,
@@ -745,20 +1085,26 @@ class CardDesign {
   bool operator ==(Object other) =>
       other is CardDesign &&
       other.contactId == contactId &&
+      other.contactPhone == contactPhone &&
       other.edition == edition &&
       other.dimensions == dimensions &&
       other.frontColor == frontColor &&
       other.backColor == backColor &&
+      other.frontBackgroundImageId == frontBackgroundImageId &&
+      other.backBackgroundImageId == backBackgroundImageId &&
       _listEquals(other.layers, layers) &&
       _listEquals(other.backLayers, backLayers);
 
   @override
   int get hashCode => Object.hash(
     contactId,
+    contactPhone,
     edition,
     dimensions,
     frontColor,
     backColor,
+    frontBackgroundImageId,
+    backBackgroundImageId,
     Object.hashAll(layers),
     Object.hashAll(backLayers),
   );

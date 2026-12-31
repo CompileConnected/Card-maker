@@ -34,29 +34,18 @@ class ApplicationSupportCardStore implements CardStore {
     final directory = await _directoryProvider();
     final snapshots = <String, String?>{};
     final keys = <String>[];
-    var hasLegacy = false;
     try {
       await for (final entity in directory.list(followLinks: false)) {
         final name = entity.uri.pathSegments.last;
-        if (entity is File && name == 'card.snapshot') hasLegacy = true;
         if (entity is File &&
             name.startsWith('card-') &&
             name.endsWith('.snapshot')) {
           final key = name.substring(5, name.length - '.snapshot'.length);
-          if (isCardStorageKey(key) && key != legacyCardKey) keys.add(key);
+          if (isCardStorageKey(key)) keys.add(key);
         }
       }
     } on PathNotFoundException {
       return snapshots;
-    }
-    if (hasLegacy) {
-      try {
-        snapshots[legacyCardKey] = await _readSnapshot(
-          File.fromUri(directory.uri.resolve('card.snapshot')),
-        );
-      } on PathNotFoundException {
-        // It was removed after enumeration; report it as missing.
-      }
     }
     keys.sort();
     for (final key in keys) {
@@ -72,15 +61,13 @@ class ApplicationSupportCardStore implements CardStore {
   });
 
   @override
-  Future<void> write(String snapshot, {String key = legacyCardKey}) async {
+  Future<void> write(String snapshot, {required String key}) async {
     _validateKey(key);
     await _serialized(() async {
       final directory = await _directoryProvider();
       await directory.create(recursive: true);
       final destination = File.fromUri(
-        directory.uri.resolve(
-          key == legacyCardKey ? 'card.snapshot' : 'card-$key.snapshot',
-        ),
+        directory.uri.resolve('card-$key.snapshot'),
       );
       final suffix =
           '$pid-${DateTime.now().microsecondsSinceEpoch}-${_random.nextInt(1 << 32)}';
@@ -100,9 +87,7 @@ class ApplicationSupportCardStore implements CardStore {
     await _serialized(() async {
       final directory = await _directoryProvider();
       final destination = File.fromUri(
-        directory.uri.resolve(
-          key == legacyCardKey ? 'card.snapshot' : 'card-$key.snapshot',
-        ),
+        directory.uri.resolve('card-$key.snapshot'),
       );
       try {
         await destination.delete();
@@ -118,7 +103,7 @@ void _validateKey(String key) {
     throw ArgumentError.value(
       key,
       'key',
-      'Expected current or 32 lowercase hexadecimal characters.',
+      'Expected 32 lowercase hexadecimal characters.',
     );
   }
 }

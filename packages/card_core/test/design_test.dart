@@ -130,7 +130,7 @@ void main() {
     );
   });
 
-  test('templates are upright, complete and use the requested dimensions', () {
+  test('templates use distinct editable layouts and requested dimensions', () {
     final horizontal = CardDesign.fromTemplate(
       CardTemplate.horizontal,
       contactId: 'contact-a',
@@ -144,19 +144,62 @@ void main() {
     for (final design in [horizontal, vertical]) {
       expect(design.contact.name, 'Your Name');
       expect(design.backLayers, isEmpty);
-      expect(design.layers.map((layer) => layer.kind), [
-        LayerKind.name,
-        LayerKind.role,
-        LayerKind.email,
-      ]);
       expect(design.layers.every((layer) => layer.rotation == 0), isTrue);
+      expect(
+        design.layers.where((layer) => layer.requiredContact),
+        hasLength(3),
+      );
+      expect(
+        design.layers.any((layer) => layer.kind == LayerKind.emblem),
+        isTrue,
+      );
+      expect(
+        design.layers.any((layer) => layer.kind == LayerKind.text),
+        isTrue,
+      );
     }
     expect(horizontal.layers.first.id, isNot(vertical.layers.first.id));
-    expect(horizontal.frontColor, defaultCardColor);
-    expect(vertical.backColor, defaultCardColor);
+    final horizontalName = horizontal.layers.firstWhere(
+      (layer) => layer.kind == LayerKind.name,
+    );
+    final verticalName = vertical.layers.firstWhere(
+      (layer) => layer.kind == LayerKind.name,
+    );
+    expect(horizontalName.align, LayerAlign.left);
+    expect(verticalName.align, LayerAlign.left);
+    expect(horizontalName.fontFamily, 'DM Sans');
+    expect(verticalName.fontFamily, 'Playfair Display');
+    expect(
+      vertical.layers.firstWhere((layer) => layer.kind == LayerKind.text).text,
+      'FIELDWORK STUDIO',
+    );
+    expect(horizontalName.y, isNot(verticalName.y));
+    expect(horizontal.frontColor, 0xff102b3a);
+    expect(vertical.backColor, 0xfff2eee5);
     expect(horizontal.hasPlaceholderContact, isFalse);
     expect(vertical.hasPlaceholderContact, isFalse);
   });
+
+  test(
+    'template overrides keep supplied dimensions and color on both faces',
+    () {
+      final dimensions = CardDimensions(63, 88);
+      final design = CardDesign.fromTemplate(
+        CardTemplate.vertical,
+        contactId: 'custom',
+        dimensions: dimensions,
+        backgroundColor: '#3066BE',
+      );
+
+      expect(design.dimensions, dimensions);
+      expect(design.frontColor, 0xff3066be);
+      expect(design.backColor, 0xff3066be);
+      expect(
+        design.layers.where((layer) => layer.requiredContact),
+        hasLength(3),
+      );
+    },
+  );
 
   group('blank template', () {
     test('starts landscape with hidden contact fields and no decoration', () {
@@ -180,8 +223,31 @@ void main() {
         design.layers.every((layer) => layer.hidden && layer.requiredContact),
         isTrue,
       );
+      expect(
+        design.layers.map((layer) => layer.align),
+        everyElement(LayerAlign.center),
+      );
+      expect(
+        design.layers.map((layer) => layer.color),
+        everyElement(0xff1e1e1e),
+      );
+      expect(design.layers.map((layer) => layer.fontSize), [76, 36, 28]);
+      expect(design.layers.map((layer) => layer.fontFamily), [
+        null,
+        null,
+        null,
+      ]);
       expect(design.hasPlaceholderContact, isTrue);
       expect(design.contact.email, CardDesign.blankPlaceholderEmail);
+
+      final restored = design.withLayers(
+        CardSide.front,
+        design.layers.map((layer) => layer.copyWith(hidden: false)).toList(),
+      );
+      expect(restored.layers.every((layer) => !layer.hidden), isTrue);
+      expect(restored.contact.name, CardDesign.blankPlaceholderName);
+      expect(restored.contact.role, CardDesign.blankPlaceholderRole);
+      expect(restored.contact.email, CardDesign.blankPlaceholderEmail);
     });
 
     test(
@@ -242,38 +308,18 @@ void main() {
         expect(edited.contact.name, 'Ari Tan');
       },
     );
-
-    test('blank custom design round-trips through snapshot v4', () {
-      final design = CardDesign.fromTemplate(
-        CardTemplate.blank,
-        contactId: 'blank-snapshot',
-        dimensions: CardDimensions(63, 88),
-        backgroundColor: '#345678',
-      );
-      final decoded = DesignSnapshot.decode(
-        DesignSnapshot(
-          design: design,
-          images: {},
-          projectName: 'New card',
-        ).encode(),
-      );
-      expect(decoded.design, design);
-      expect(decoded.design.hasPlaceholderContact, isTrue);
-      expect(decoded.design.dimensions, CardDimensions(63, 88));
-      expect(decoded.design.frontColor, 0xff345678);
-      expect(decoded.design.backColor, 0xff345678);
-      expect(designSnapshotVersion, 4);
-    });
   });
 
   test(
-    'contact getter validates edited draft and required layers stay present',
+    'contact getter validates edited draft and allows deleting any layer',
     () {
       final design = CardDesign.sample().replace(
         CardDesign.sample().find('email')!.copyWith(text: 'broken'),
       );
       expect(() => design.contact, throwsFormatException);
-      expect(() => CardDesign.sample().remove('name'), throwsArgumentError);
+      final removed = CardDesign.sample().remove('name');
+      expect(removed.find('name'), isNull);
+      expect(() => removed.contact, throwsFormatException);
     },
   );
 
@@ -349,10 +395,94 @@ void main() {
           .copyWith(x: 900, y: -4, width: 1000, height: 0, fontFamily: ''),
     );
     final layer = design.find('name')!;
-    expect(layer.x + layer.width, cardDesignWidth);
-    expect(layer.y, 0);
+    expect(layer.x, cardDesignWidth);
+    expect(layer.y, -1);
+    expect(layer.width, cardDesignWidth);
     expect(layer.height, 1);
     expect(layer.fontFamily, isNull);
+  });
+
+  test('text alignment frames may extend beyond the face anchor bounds', () {
+    const left = CardLayer(
+      id: 'left-text',
+      kind: LayerKind.text,
+      x: 700,
+      y: 40,
+      width: 300,
+      height: 60,
+      text: 'Your text',
+    );
+    const right = CardLayer(
+      id: 'right-text',
+      kind: LayerKind.text,
+      x: -100,
+      y: 100,
+      width: 300,
+      height: 60,
+      text: 'Your text',
+      align: LayerAlign.right,
+    );
+
+    final design = CardDesign.sample().add(left).add(right);
+
+    expect(design.find('left-text')!.x, 700);
+    expect(design.find('right-text')!.x, -100);
+  });
+
+  test('rotated text anchor bounds use frame projections from top-left', () {
+    final rotatedText = CardLayerAnchorBounds.forGeometry(
+      kind: LayerKind.text,
+      width: 700,
+      height: 50,
+      rotation: math.pi / 2,
+      cardWidth: cardDesignWidth,
+      cardHeight: cardDesignHeight,
+    );
+    expect(rotatedText.minX, closeTo(-375, 1e-9));
+    expect(rotatedText.maxX, closeTo(515, 1e-9));
+    expect(rotatedText.minY, closeTo(-375, 1e-9));
+    expect(rotatedText.maxY, closeTo(805, 1e-9));
+    expect(rotatedText.contains(70, 535), isTrue);
+
+    final unrotatedText = CardLayerAnchorBounds.forGeometry(
+      kind: LayerKind.text,
+      width: 300,
+      height: 80,
+      rotation: 0,
+      cardWidth: cardDesignWidth,
+      cardHeight: cardDesignHeight,
+    );
+    expect(unrotatedText.minX, -300);
+    expect(unrotatedText.maxX, cardDesignWidth);
+    expect(unrotatedText.minY, -80);
+    expect(unrotatedText.maxY, cardDesignHeight);
+
+    final image = CardLayerAnchorBounds.forGeometry(
+      kind: LayerKind.image,
+      width: 700,
+      height: 50,
+      rotation: math.pi / 2,
+      cardWidth: cardDesignWidth,
+      cardHeight: cardDesignHeight,
+    );
+    // Image layers may overflow past card edges while retaining a 12 px overlap.
+    expect(image.minX, -700 + minImageVisibleEdge);
+    expect(image.maxX, cardDesignWidth - minImageVisibleEdge);
+    expect(image.minY, -50 + minImageVisibleEdge);
+    expect(image.maxY, cardDesignHeight - minImageVisibleEdge);
+
+    final qr = CardLayerAnchorBounds.forGeometry(
+      kind: LayerKind.qr,
+      width: 50,
+      height: 50,
+      rotation: math.pi / 2,
+      cardWidth: cardDesignWidth,
+      cardHeight: cardDesignHeight,
+    );
+    expect(qr.minX, 0);
+    expect(qr.maxX, cardDesignWidth - 50);
+    expect(qr.minY, 0);
+    expect(qr.maxY, cardDesignHeight - 50);
   });
 
   test('resize uniformly scales and centers while preserving layer traits', () {
@@ -553,37 +683,43 @@ void main() {
     expect(resized.backLayers.single.id, back.id);
   });
 
-  test('hidden is restricted to required layers and preserves contact', () {
-    final sample = CardDesign.sample();
-    final name = sample.find('name')!;
-    final hidden = sample.replace(name.copyWith(hidden: true));
-    expect(hidden.find('name')!.hidden, isTrue);
-    expect(hidden.contact.name, name.text);
-    expect(
-      hidden.resizeTo(CardDimensions(65, 65)).find('name')!.hidden,
-      isTrue,
-    );
+  test(
+    'hidden applies to required and optional layers and preserves contact',
+    () {
+      final sample = CardDesign.sample();
+      final name = sample.find('name')!;
+      final hidden = sample.replace(name.copyWith(hidden: true));
+      expect(hidden.find('name')!.hidden, isTrue);
+      expect(hidden.contact.name, name.text);
+      expect(
+        hidden.resizeTo(CardDimensions(65, 65)).find('name')!.hidden,
+        isTrue,
+      );
 
-    final optional = sample.find('serial')!;
-    expect(
-      () => sample.replace(optional.copyWith(hidden: true)),
-      throwsArgumentError,
-    );
-    expect(
-      () => sample.withLayers(CardSide.back, [
-        const CardLayer(
-          id: 'back-note',
-          kind: LayerKind.text,
-          x: 0,
-          y: 0,
-          width: 100,
-          height: 40,
-          hidden: true,
-        ),
-      ]),
-      throwsArgumentError,
-    );
-  });
+      final optional = sample.find('serial')!;
+      expect(
+        sample.replace(optional.copyWith(hidden: true)).find('serial')!.hidden,
+        isTrue,
+      );
+      expect(
+        sample
+            .withLayers(CardSide.back, [
+              const CardLayer(
+                id: 'back-note',
+                kind: LayerKind.text,
+                x: 0,
+                y: 0,
+                width: 100,
+                height: 40,
+                hidden: true,
+              ),
+            ])
+            .findOn(CardSide.back, 'back-note')!
+            .hidden,
+        isTrue,
+      );
+    },
+  );
 
   test('layer equality covers every field including hidden', () {
     const a = CardLayer(

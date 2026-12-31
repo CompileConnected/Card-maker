@@ -19,13 +19,21 @@ jobs:
           node-version: '22'
 
       - name: Check formatting
-        run: dart format --output=none --set-exit-if-changed lib test packages/card_core packages/card_engine tool
+        run: dart format --output=none --set-exit-if-changed lib test packages/card_core packages/card_engine packages/card_studio packages/card_web_bridge tool
       - name: Test card_core
         working-directory: packages/card_core
         run: dart pub get && dart analyze && dart test
       - name: Test card_engine
         working-directory: packages/card_engine
         run: dart pub get && dart analyze && dart test
+      - name: Test card_studio
+        working-directory: packages/card_studio
+        run: dart pub get && dart analyze && dart test
+      - name: Check card_web_bridge
+        working-directory: packages/card_web_bridge
+        run: dart pub get && dart analyze && mkdir -p ../../build/web_core && dart compile js -O2 -o ../../build/web_core/cardmaker_core.js lib/cardmaker_core_web.dart
+      - name: Check image proxy syntax
+        run: node --check api/image-proxy.mjs
       - name: Analyze and test app
         run: flutter pub get && flutter analyze && flutter test
       - name: Build web release and run Wasm dry run

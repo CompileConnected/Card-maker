@@ -3,10 +3,11 @@ import 'dart:convert';
 import 'package:card_core/design.dart';
 import 'package:card_core/design_snapshot.dart';
 import 'package:cardmaker/editor/card_editor.dart';
-import 'package:cardmaker/main.dart';
+import 'package:cardmaker/theme/studio_dialog.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/cardmaker_launch.dart';
 import 'support/memory_card_store.dart';
 
 void main() {
@@ -14,7 +15,7 @@ void main() {
       tester.widget<CardEditor>(find.byType(CardEditor));
 
   Future<void> open(WidgetTester tester, {MemoryCardStore? store}) async {
-    await tester.pumpWidget(CardMaker(store: store ?? MemoryCardStore()));
+    await pumpCardMakerInStudio(tester, store ?? MemoryCardStore());
     await tester.pumpAndSettle();
   }
 
@@ -35,21 +36,14 @@ void main() {
   ) async {
     await open(tester);
     await showSize(tester);
-    expect(find.text('US business').hitTestable(), findsOneWidget);
     expect(
-      tester
-          .widget<TextField>(find.byKey(const ValueKey('card-size-width')))
-          .controller!
-          .text,
-      '88.9',
+      find.text('US business (88.9 × 50.8 mm)').hitTestable(),
+      findsOneWidget,
     );
-    expect(
-      tester
-          .widget<TextField>(find.byKey(const ValueKey('card-size-height')))
-          .controller!
-          .text,
-      '50.8',
-    );
+    expect(find.text('88.9 mm'), findsOneWidget);
+    expect(find.text('50.8 mm'), findsOneWidget);
+    expect(find.byKey(const ValueKey('card-size-width')), findsNothing);
+    expect(find.byKey(const ValueKey('card-size-height')), findsNothing);
     expect(find.text('Card size'), findsOneWidget);
   });
 
@@ -62,20 +56,8 @@ void main() {
     await choosePreset(tester, 'European business (85 × 55 mm)');
     await tester.tap(find.text('Vertical'));
     await tester.pumpAndSettle();
-    expect(
-      tester
-          .widget<TextField>(find.byKey(const ValueKey('card-size-width')))
-          .controller!
-          .text,
-      '55',
-    );
-    expect(
-      tester
-          .widget<TextField>(find.byKey(const ValueKey('card-size-height')))
-          .controller!
-          .text,
-      '85',
-    );
+    expect(find.text('55 mm'), findsOneWidget);
+    expect(find.text('85 mm'), findsOneWidget);
     await tester.tap(find.text('Apply size'));
     await tester.pumpAndSettle();
     final resized = editor(tester).design;
@@ -92,42 +74,47 @@ void main() {
     expect(editor(tester).design.dimensions, CardDimensions(55, 85));
   });
 
-  testWidgets('custom dimensions derive Vertical and Square orientation', (
-    tester,
-  ) async {
-    await open(tester);
-    await showSize(tester);
-    await choosePreset(tester, 'Custom');
-    await tester.enterText(find.byKey(const ValueKey('card-size-width')), '55');
-    await tester.enterText(
-      find.byKey(const ValueKey('card-size-height')),
-      '85',
-    );
-    await tester.pumpAndSettle();
-    expect(
-      tester
-          .widget<SegmentedButton<CardOrientation>>(
-            find.byType(SegmentedButton<CardOrientation>),
-          )
-          .selected,
-      {CardOrientation.vertical},
-    );
-    await tester.enterText(find.byKey(const ValueKey('card-size-width')), '65');
-    await tester.enterText(
-      find.byKey(const ValueKey('card-size-height')),
-      '65',
-    );
-    await tester.pumpAndSettle();
-    final orientation = tester.widget<SegmentedButton<CardOrientation>>(
-      find.byType(SegmentedButton<CardOrientation>),
-    );
-    expect(orientation.selected, {CardOrientation.square});
-    expect(orientation.onSelectionChanged, isNull);
-    expect(
-      orientation.segments.map((segment) => segment.value),
-      contains(CardOrientation.square),
-    );
-  });
+  testWidgets(
+    'custom dimensions derive Vertical and square hides orientation',
+    (tester) async {
+      await open(tester);
+      await showSize(tester);
+      await choosePreset(tester, 'Custom');
+      await tester.enterText(
+        find.byKey(const ValueKey('card-size-width')),
+        '55',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('card-size-height')),
+        '85',
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<StudioSegmented<CardOrientation>>(
+              find.byType(StudioSegmented<CardOrientation>),
+            )
+            .value,
+        CardOrientation.vertical,
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('card-size-width')),
+        '65',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('card-size-height')),
+        '65',
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(StudioSegmented<CardOrientation>), findsNothing);
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const ValueKey('card-size-width')))
+            .readOnly,
+        isFalse,
+      );
+    },
+  );
 
   testWidgets('Custom remains the explicit preset at preset dimensions', (
     tester,
@@ -140,30 +127,70 @@ void main() {
       find.byType(DropdownButtonFormField<CardFormatPreset>),
     );
     expect(preset.initialValue, CardFormatPreset.custom);
+    final orientation = tester.widget<StudioSegmented<CardOrientation>>(
+      find.byType(StudioSegmented<CardOrientation>),
+    );
     expect(
-      tester
-          .widget<SegmentedButton<CardOrientation>>(
-            find.byType(SegmentedButton<CardOrientation>),
-          )
-          .segments
-          .map((segment) => segment.value),
+      orientation.items.map((item) => item.value),
       isNot(contains(CardOrientation.square)),
     );
+    expect(orientation.enabled, isTrue);
   });
 
-  testWidgets('square is absent from the wide selector for rectangular cards', (
+  testWidgets(
+    'Square to Custom keeps equal values editable and can become a rectangle',
+    (tester) async {
+      await open(tester);
+      await showSize(tester);
+      await choosePreset(tester, 'Square (65 × 65 mm)');
+      expect(find.text('65 mm'), findsNWidgets(2));
+      expect(find.byKey(const ValueKey('card-size-width')), findsNothing);
+      expect(find.byKey(const ValueKey('card-size-height')), findsNothing);
+      await choosePreset(tester, 'Custom');
+      final customWidth = tester.widget<TextField>(
+        find.byKey(const ValueKey('card-size-width')),
+      );
+      expect(customWidth.readOnly, isFalse);
+      expect(customWidth.controller!.text, '65');
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const ValueKey('card-size-height')))
+            .controller!
+            .text,
+        '65',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('card-size-width')),
+        '70',
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<StudioSegmented<CardOrientation>>(
+              find.byType(StudioSegmented<CardOrientation>),
+            )
+            .value,
+        CardOrientation.horizontal,
+      );
+    },
+  );
+
+  testWidgets('changing a rectangular preset preserves vertical orientation', (
     tester,
   ) async {
     await open(tester);
     await showSize(tester);
-    final orientation = tester.widget<SegmentedButton<CardOrientation>>(
-      find.byType(SegmentedButton<CardOrientation>),
+    await choosePreset(tester, 'European business (85 × 55 mm)');
+    await tester.tap(find.text('Vertical'));
+    await tester.pumpAndSettle();
+    await choosePreset(tester, 'US business (50.8 × 88.9 mm)');
+    expect(find.text('50.8 mm'), findsOneWidget);
+    expect(find.text('88.9 mm'), findsOneWidget);
+    final orientation = tester.widget<StudioSegmented<CardOrientation>>(
+      find.byType(StudioSegmented<CardOrientation>),
     );
-    expect(
-      orientation.segments.map((segment) => segment.value),
-      isNot(contains(CardOrientation.square)),
-    );
-    expect(orientation.onSelectionChanged, isNotNull);
+    expect(orientation.value, CardOrientation.vertical);
+    expect(orientation.items, hasLength(2));
   });
 
   testWidgets('swapping orientation back leaves history unchanged', (
@@ -192,6 +219,7 @@ void main() {
     final original = editor(tester).design;
     for (final input in ['', 'abc', '19', '201', '50.123']) {
       await showSize(tester);
+      await choosePreset(tester, 'Custom');
       await tester.enterText(
         find.byKey(const ValueKey('card-size-width')),
         input,
@@ -202,7 +230,14 @@ void main() {
             find.textContaining('valid width').evaluate().isNotEmpty,
         isTrue,
       );
-      await tester.tap(find.text('Apply size'));
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.widgetWithText(FilledButton, 'Apply size'),
+            )
+            .onPressed,
+        isNull,
+      );
       await tester.pumpAndSettle();
       expect(find.text('Card size'), findsOneWidget);
       expect(editor(tester).design, same(original));
@@ -243,22 +278,17 @@ void main() {
     tester,
   ) async {
     final original = CardDesign.sample();
-    final legacy =
-        jsonDecode(DesignSnapshot(design: original, images: {}).encode())
-              as Map<String, dynamic>
-          ..['version'] = 1
-          ..remove('widthMm')
-          ..remove('heightMm');
-    final legacySnapshot = jsonEncode(legacy);
-    final store = MemoryCardStore(legacySnapshot);
+    final initialSnapshot = DesignSnapshot(design: original, images: {}).encode();
+    final initial = jsonDecode(initialSnapshot) as Map<String, dynamic>;
+    final store = MemoryCardStore(initialSnapshot);
     await open(tester, store: store);
     final opened = editor(tester).design;
     expect(opened.dimensions, CardDimensions.usBusiness);
     expect(
       jsonDecode(DesignSnapshot(design: opened, images: {}).encode())['layers'],
-      legacy['layers'],
+      initial['layers'],
     );
-    expect(store.snapshot, legacySnapshot);
+    expect(store.snapshot, initialSnapshot);
     await showSize(tester);
     await choosePreset(tester, 'Custom');
     await tester.enterText(
@@ -287,7 +317,7 @@ void main() {
       findsOneWidget,
     );
     expect(editor(tester).design.dimensions, CardDimensions(71.25, 42.5));
-    expect(store.snapshot, legacySnapshot);
+    expect(store.snapshot, initialSnapshot);
     await tester.tap(find.text('Save').last);
     await tester.pumpAndSettle();
     final snapshot = store.snapshot!;
@@ -303,15 +333,70 @@ void main() {
     final accepted = editor(tester).design;
     await showSize(tester);
     await choosePreset(tester, 'Square (65 × 65 mm)');
-    await tester.tap(find.text('Apply size'));
-    await tester.pumpAndSettle();
-    expect(editor(tester).design.dimensions, CardDimensions.square);
-    await tester.tap(find.text('Cancel'));
+    await tester.tap(find.text('Cancel').last);
     await tester.pumpAndSettle();
     expect(editor(tester).design, same(accepted));
   });
 
-  testWidgets('edition and size stay usable on a narrow large-text screen', (
+  testWidgets('resizing one shared design saves and reopens both faces', (
+    tester,
+  ) async {
+    const backLayer = CardLayer(
+      id: 'saved-back-note',
+      kind: LayerKind.text,
+      text: 'Back note',
+      x: 220,
+      y: 150,
+      width: 260,
+      height: 50,
+      fontSize: 24,
+    );
+    final original = CardDesign.sample().withLayers(CardSide.back, [backLayer]);
+    final store = MemoryCardStore(
+      DesignSnapshot(design: original, images: {}).encode(),
+    );
+    await open(tester, store: store);
+    await showSize(tester);
+    await choosePreset(tester, 'Custom');
+    await tester.enterText(
+      find.byKey(const ValueKey('card-size-width')),
+      '71.25',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('card-size-height')),
+      '42.5',
+    );
+    await tester.tap(find.text('Apply size'));
+    await tester.pumpAndSettle();
+    final resized = editor(tester).design;
+    expect(resized.dimensions, CardDimensions(71.25, 42.5));
+    expect(resized.layers, hasLength(original.layers.length));
+    expect(resized.backLayers.single.text, 'Back note');
+    expect(resized.backLayers.single.width, isNot(backLayer.width));
+
+    editor(tester).onUndo!();
+    await tester.pumpAndSettle();
+    expect(editor(tester).design.dimensions, original.dimensions);
+    expect(editor(tester).design.backLayers.single.width, backLayer.width);
+    editor(tester).onRedo!();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save').last);
+    await tester.pumpAndSettle();
+
+    final saved = DesignSnapshot.decode(store.snapshot!).design;
+    expect(saved.dimensions, CardDimensions(71.25, 42.5));
+    expect(saved.layers, hasLength(original.layers.length));
+    expect(saved.backLayers.single.text, 'Back note');
+    expect(saved.backLayers.single.width, resized.backLayers.single.width);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await open(tester, store: store);
+    final reopened = editor(tester).design;
+    expect(reopened.dimensions, CardDimensions(71.25, 42.5));
+    expect(reopened.backLayers.single.text, 'Back note');
+    expect(reopened.backLayers.single.width, resized.backLayers.single.width);
+  });
+
+  testWidgets('size stays usable on a narrow large-text screen', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(320, 800);
@@ -321,7 +406,7 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     await open(tester);
-    expect(find.textContaining('Edition ·'), findsOneWidget);
+    expect(find.textContaining('Size ·'), findsOneWidget);
     expect(find.byTooltip('Card size').hitTestable(), findsOneWidget);
     expect(tester.takeException(), isNull);
     await showSize(tester);

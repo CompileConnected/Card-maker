@@ -1,0 +1,16 @@
+name: card_web_bridge
+description: Standalone JS-compilable bridge exposing card_core, card_engine, and card_studio without Flutter.
+publish_to: none
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  card_core:
+    path: ../card_core
+  card_engine:
+    path: ../card_engine
+  card_studio:
+    path: ../card_studio
+
+dev_dependencies:
+  lints: ^6.0.0

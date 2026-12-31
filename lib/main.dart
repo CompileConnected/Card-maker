@@ -1,20 +1,23 @@
-import 'dart:math' as math;
-
 import 'package:card_core/card_core.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:signals_flutter/signals_flutter.dart';
 
 import 'card_face.dart';
 import 'collection/card_collection.dart';
 import 'collection/card_collection_picker.dart';
 import 'editor/card_editor.dart';
+import 'editor/editor_view_model.dart';
 import 'export/contact_export.dart';
+import 'export/design_share.dart';
 import 'inputs/card_inputs.dart';
-import 'preview/hanging_preview.dart';
 import 'preview/card_finish.dart';
+import 'preview/card_orbit_preview.dart';
+import 'preview/hanging_preview.dart';
+import 'preview/preview_toolbar.dart';
 import 'storage/local_card_store.dart';
+import 'theme/studio_dialog.dart';
+import 'theme/studio_theme.dart';
 
 void main() {
   LicenseRegistry.addLicense(() async* {
@@ -26,44 +29,48 @@ void main() {
 }
 
 class CardMaker extends StatelessWidget {
-  const CardMaker({super.key, required this.store});
+  const CardMaker({
+    super.key,
+    required this.store,
+    @visibleForTesting this.initialNewProjectDesign,
+    @visibleForTesting this.phoneMotionForTesting,
+  });
 
   final CardStore store;
+  @visibleForTesting
+  final CardDesign? initialNewProjectDesign;
+  @visibleForTesting
+  final Stream<Offset> Function(VoidCallback unavailable)?
+  phoneMotionForTesting;
 
   @override
   Widget build(BuildContext context) => MaterialApp(
     debugShowCheckedModeBanner: false,
     title: 'Cardmaker',
-    theme: ThemeData(
-      fontFamily: 'Studio Sans',
-      colorScheme: ColorScheme.fromSeed(
-        seedColor: const Color(0xff255dec),
-        primary: const Color(0xff235ade),
-        surface: Colors.white,
-      ),
-      scaffoldBackgroundColor: Colors.white,
-      tooltipTheme: const TooltipThemeData(
-        waitDuration: Duration(milliseconds: 450),
-      ),
+    theme: buildStudioTheme(),
+    home: Studio(
+      key: ObjectKey(store),
+      store: store,
+      initialNewProjectDesign: initialNewProjectDesign,
+      phoneMotionForTesting: phoneMotionForTesting,
     ),
-    home: Studio(key: ObjectKey(store), store: store),
   );
 }
 
-enum _View {
-  edit('Edit'),
-  twoD('2D'),
-  preview('3D'),
-  grid('3D Grid');
-
-  const _View(this.label);
-  final String label;
-}
-
 class Studio extends StatefulWidget {
-  const Studio({super.key, required this.store});
+  const Studio({
+    super.key,
+    required this.store,
+    @visibleForTesting this.initialNewProjectDesign,
+    @visibleForTesting this.phoneMotionForTesting,
+  });
 
   final CardStore store;
+  @visibleForTesting
+  final CardDesign? initialNewProjectDesign;
+  @visibleForTesting
+  final Stream<Offset> Function(VoidCallback unavailable)?
+  phoneMotionForTesting;
 
   @override
   State<Studio> createState() => _StudioState();
@@ -71,6 +78,8 @@ class Studio extends StatefulWidget {
 
 class _StudioState extends State<Studio> {
   late final CardCollection _collection;
+  String? _initialNewProjectKeyForTesting;
+  bool _autoOpening = false;
   final _collectionButton = GlobalKey<CardCollectionButtonState>();
 
   @override
@@ -79,18 +88,38 @@ class _StudioState extends State<Studio> {
     _collection = CardCollection(widget.store)..load();
   }
 
-  Future<void> _startNewProject() async {
-    final result = await showDialog<NewProjectResult>(
-      context: context,
-      builder: (context) => const NewProjectDialog(),
-    );
-    if (!mounted || result == null) return;
+  void _ensureActiveCard(CollectionView view) {
+    if (_autoOpening ||
+        view.phase != CollectionPhase.ready ||
+        (view.key != null && view.card != null)) {
+      return;
+    }
+    _autoOpening = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _autoOpening = false;
+      if (!mounted) return;
+      final current = _collection.view.value;
+      if (current.phase != CollectionPhase.ready ||
+          (current.key != null && current.card != null)) {
+        return;
+      }
+      final latest = _collection.newestReadable;
+      if (latest != null) {
+        _collection.open(latest.key);
+        return;
+      }
+      _openDefaultProject();
+    });
+  }
+
+  void _openDefaultProject() {
     _collection.createProject(
-      result.template,
-      projectName: result.projectName,
-      dimensions: result.dimensions,
-      backgroundColor: result.colorHex,
+      CardTemplate.horizontal,
+      projectName: defaultProjectName,
     );
+    if (widget.initialNewProjectDesign != null) {
+      _initialNewProjectKeyForTesting = _collection.view.value.key;
+    }
   }
 
   @override
@@ -100,15 +129,19 @@ class _StudioState extends State<Studio> {
   }
 
   @override
-  Widget build(BuildContext context) => SignalBuilder(
-    builder: (context) {
-      final view = _collection.view.value;
+  Widget build(BuildContext context) => ValueListenableBuilder<CollectionView>(
+    valueListenable: _collection.view,
+    builder: (context, view, _) {
       final key = view.key;
       final card = view.card;
       if (key != null && card != null) {
         return _CardSession(
           key: ValueKey(key),
           card: card,
+          initialDesign: card.isNew && key == _initialNewProjectKeyForTesting
+              ? widget.initialNewProjectDesign
+              : null,
+          phoneMotionForTesting: widget.phoneMotionForTesting,
           cards: view.cards,
           savedCards: _collection.savedCards,
           activeKey: key,
@@ -117,9 +150,7 @@ class _StudioState extends State<Studio> {
           onCreate: _collection.create,
           onCreateProject: (result) => _collection.createProject(
             result.template,
-            projectName: result.projectName,
-            dimensions: result.dimensions,
-            backgroundColor: result.colorHex,
+            projectName: defaultProjectName,
           ),
           onSave: (snapshot) => _collection.save(key, snapshot),
           savedCardsProvider: () => _collection.savedCards,
@@ -127,272 +158,83 @@ class _StudioState extends State<Studio> {
           onDuplicate: (key, projectName) =>
               _collection.duplicate(key, projectName: projectName),
           onDelete: _collection.delete,
-          onBack: _collection.returnToCollection,
+          onExportDesign: _exportSavedDesign,
+          onImportDesign: _importDesignFromFile,
         );
       }
-      final waiting =
-          view.phase == CollectionPhase.listing ||
-          view.phase == CollectionPhase.opening;
-      return _WelcomeScreen(
-        entries: _collection.savedCards,
-        loading: waiting,
-        failed: view.phase == CollectionPhase.unavailable,
-        onRetry: _collection.load,
-        onContinue: () {
-          final latest = _collection.newestReadable;
-          if (latest != null) _collection.open(latest.key);
-        },
-        onOpen: _collection.open,
-        onNewProject: _startNewProject,
-        onOpenGallery: () => _collectionButton.currentState?.openPicker(),
-        collectionButton: CardCollectionButton(
-          key: _collectionButton,
-          cards: view.cards,
-          savedCards: _collection.savedCards,
-          activeKey: null,
-          onSelected: _collection.open,
-          onCreate: _collection.create,
-          savedCardsProvider: () => _collection.savedCards,
-          onRename: _collection.rename,
-          onDuplicate: (key, projectName) =>
-              _collection.duplicate(key, projectName: projectName),
-          onDelete: _collection.delete,
-          onCreateProject: (result) => _collection.createProject(
-            result.template,
-            projectName: result.projectName,
-            dimensions: result.dimensions,
-            backgroundColor: result.colorHex,
+      if (view.phase == CollectionPhase.unavailable) {
+        return Scaffold(
+          backgroundColor: StudioColors.canvas,
+          body: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 380),
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.error_outline,
+                      size: 28,
+                      color: StudioColors.textSecondary,
+                    ),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'Could not load saved projects.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                        color: StudioColors.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 10,
+                      alignment: WrapAlignment.center,
+                      children: [
+                        StudioSecondaryButton(
+                          label: 'Retry',
+                          onPressed: _collection.load,
+                        ),
+                        StudioPrimaryButton(
+                          label: 'New Project',
+                          onPressed: _openDefaultProject,
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+      _ensureActiveCard(view);
+      return const Scaffold(
+        backgroundColor: StudioColors.canvas,
+        body: Center(
+          child: CircularProgressIndicator(
+            strokeWidth: 2,
+            color: StudioColors.ink,
+            semanticsLabel: 'Loading card studio',
           ),
         ),
       );
     },
   );
-}
 
-class _WelcomeScreen extends StatelessWidget {
-  const _WelcomeScreen({
-    required this.entries,
-    required this.loading,
-    required this.failed,
-    required this.onRetry,
-    required this.onContinue,
-    required this.onOpen,
-    required this.onNewProject,
-    required this.onOpenGallery,
-    required this.collectionButton,
-  });
-
-  final List<SavedCardEntry> entries;
-  final bool loading;
-  final bool failed;
-  final VoidCallback onRetry;
-  final VoidCallback onContinue;
-  final ValueChanged<String> onOpen;
-  final VoidCallback onNewProject;
-  final VoidCallback onOpenGallery;
-  final Widget collectionButton;
-
-  @override
-  Widget build(BuildContext context) {
-    final readable = entries.where((entry) => !entry.isCorrupt).firstOrNull;
-    final recent = entries.take(4).toList();
-    return Scaffold(
-      body: SafeArea(
-        child: CustomScrollView(
-          slivers: [
-            SliverPadding(
-              padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
-              sliver: SliverList.list(
-                children: [
-                  Row(
-                    children: [
-                      const Expanded(
-                        child: Text(
-                          'Cardmaker',
-                          style: TextStyle(
-                            fontSize: 24,
-                            fontWeight: FontWeight.w900,
-                          ),
-                        ),
-                      ),
-                      collectionButton,
-                    ],
-                  ),
-                  const SizedBox(height: 42),
-                  const Text(
-                    'Your next great card starts here.',
-                    style: TextStyle(fontSize: 32, fontWeight: FontWeight.w800),
-                  ),
-                  const SizedBox(height: 10),
-                  const Text(
-                    'Create a new design or continue where you left off.',
-                  ),
-                  const SizedBox(height: 24),
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: FilledButton.icon(
-                      key: const ValueKey('welcome-new-project'),
-                      onPressed: onNewProject,
-                      icon: const Icon(Icons.add),
-                      label: const Text('New Project'),
-                    ),
-                  ),
-                  if (loading) ...[
-                    const SizedBox(height: 32),
-                    const Center(
-                      child: CircularProgressIndicator(
-                        semanticsLabel: 'Loading card collection',
-                      ),
-                    ),
-                  ] else if (failed) ...[
-                    const SizedBox(height: 28),
-                    const Text('Could not load saved projects.'),
-                    const SizedBox(height: 8),
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: OutlinedButton.icon(
-                        onPressed: onRetry,
-                        icon: const Icon(Icons.refresh),
-                        label: const Text('Retry'),
-                      ),
-                    ),
-                  ] else if (entries.isNotEmpty) ...[
-                    const SizedBox(height: 40),
-                    Row(
-                      children: [
-                        const Expanded(
-                          child: Text(
-                            'Recent projects',
-                            style: TextStyle(
-                              fontSize: 22,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                        TextButton(
-                          onPressed: onOpenGallery,
-                          child: const Text('View all'),
-                        ),
-                      ],
-                    ),
-                    if (readable != null) ...[
-                      const SizedBox(height: 12),
-                      Card(
-                        child: Padding(
-                          padding: const EdgeInsets.all(16),
-                          child: Wrap(
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            spacing: 20,
-                            runSpacing: 16,
-                            children: [
-                              _WelcomeThumbnail(entry: readable, width: 190),
-                              SizedBox(
-                                width: 320,
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    const Text('Continue your latest project'),
-                                    const SizedBox(height: 6),
-                                    Text(
-                                      readable.projectName,
-                                      style: const TextStyle(
-                                        fontSize: 20,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 12),
-                                    FilledButton.icon(
-                                      key: const ValueKey('welcome-continue'),
-                                      onPressed: onContinue,
-                                      icon: const Icon(Icons.arrow_forward),
-                                      label: const Text('Continue'),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: 12),
-                    for (final entry in recent)
-                      Card(
-                        child: ListTile(
-                          leading: _WelcomeThumbnail(entry: entry, width: 76),
-                          title: Text(entry.projectName),
-                          subtitle: Text(
-                            entry.isCorrupt
-                                ? 'Unreadable saved project'
-                                : _savedLabel(context, entry.savedAt),
-                          ),
-                          trailing: entry.isCorrupt
-                              ? const Icon(Icons.warning_amber_outlined)
-                              : const Icon(Icons.chevron_right),
-                          onTap: entry.isCorrupt
-                              ? null
-                              : () => onOpen(entry.key),
-                        ),
-                      ),
-                  ] else if (!loading && !failed) ...[
-                    const SizedBox(height: 36),
-                    const Text('No saved projects yet.'),
-                  ],
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
+  Future<void> _exportSavedDesign(String key) async {
+    final snapshot = _collection.snapshotFor(key);
+    if (snapshot == null || !mounted) return;
+    await showExportDesignDialog(context, snapshot: snapshot);
   }
 
-  String _savedLabel(BuildContext context, DateTime? time) => time == null
-      ? 'Saved date unavailable'
-      : 'Saved ${MaterialLocalizations.of(context).formatMediumDate(time.toLocal())}';
-}
-
-class _WelcomeThumbnail extends StatelessWidget {
-  const _WelcomeThumbnail({required this.entry, required this.width});
-  final SavedCardEntry entry;
-  final double width;
-
-  @override
-  Widget build(BuildContext context) {
-    final design = entry.design;
-    if (design == null || entry.isCorrupt) {
-      return Container(
-        width: width,
-        height: width * .62,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.surfaceContainerHighest,
-          borderRadius: BorderRadius.circular(8),
-        ),
-        child: const Icon(Icons.broken_image_outlined),
-      );
-    }
-    return SizedBox(
-      width: width,
-      child: AspectRatio(
-        aspectRatio: design.width / design.height,
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(8),
-          child: IgnorePointer(
-            child: CardFace(
-              design: design,
-              side: CardSide.front,
-              images: entry.images.map(
-                (id, bytes) => MapEntry(id, MemoryImage(bytes)),
-              ),
-              finish: design.edition == CardEdition.foil
-                  ? const CardFinishSurface(finish: CardFinish.static, phase: 0)
-                  : null,
-            ),
-          ),
-        ),
-      ),
-    );
+  Future<String?> _importDesignFromFile() async {
+    final snapshot = await pickAndDecodeDesignSnapshot();
+    if (snapshot == null) return null;
+    return _collection.importSnapshot(snapshot);
   }
 }
 
@@ -400,6 +242,8 @@ class _CardSession extends StatefulWidget {
   const _CardSession({
     super.key,
     required this.card,
+    this.initialDesign,
+    this.phoneMotionForTesting,
     required this.cards,
     required this.savedCards,
     required this.activeKey,
@@ -412,10 +256,14 @@ class _CardSession extends StatefulWidget {
     required this.onRename,
     required this.onDuplicate,
     required this.onDelete,
-    required this.onBack,
+    this.onExportDesign,
+    this.onImportDesign,
   });
 
   final LoadedCard card;
+  final CardDesign? initialDesign;
+  final Stream<Offset> Function(VoidCallback unavailable)?
+  phoneMotionForTesting;
   final Map<String, String> cards;
   final List<SavedCardEntry> savedCards;
   final String activeKey;
@@ -428,60 +276,86 @@ class _CardSession extends StatefulWidget {
   final Future<void> Function(String key, String projectName) onRename;
   final Future<String> Function(String key, String projectName) onDuplicate;
   final Future<void> Function(String key) onDelete;
-  final VoidCallback onBack;
+  final Future<void> Function(String key)? onExportDesign;
+  final Future<String?> Function()? onImportDesign;
 
   @override
   State<_CardSession> createState() => _CardSessionState();
 }
 
 class _CardSessionState extends State<_CardSession> {
-  late CardDesign _accepted = widget.card.design;
-  late CardDesign _design = _accepted;
-  late String _projectName = widget.card.projectName;
-  late bool _newProject = widget.card.isNew;
-  final _past = <CardDesign>[];
-  final _future = <CardDesign>[];
+  late final EditorViewModel _viewModel = EditorViewModel(
+    initialDesign: widget.initialDesign ?? widget.card.design,
+    projectName: widget.card.projectName,
+    isNewProject: widget.card.isNew,
+    initialStorageError: widget.card.warning,
+  );
+  late final TextEditingController _projectNameController;
   late final _assets = Map<String, CardAsset>.of(widget.card.assets);
   final _errorFocus = FocusNode();
   final _editorKey = GlobalKey<CardEditorState>();
+  final _orbitKey = GlobalKey<CardOrbitPreviewState>();
+  final _hangingKey = GlobalKey<HangingPreviewState>();
   int _imageNumber = 0;
   int _request = 0;
-  String? _selection;
-  CardSide _side = CardSide.front;
-  String? _error;
-  _View _view = _View.edit;
-  Stream<Offset>? _motion;
-  bool _saving = false;
-  late String? _storageError = widget.card.warning;
+  bool _exitPromptOpen = false;
+  VoidCallback? _pendingExit;
+
+  CardDesign get _accepted => _viewModel.accepted;
+  CardDesign get _design => _viewModel.design;
+  String get _projectName => _viewModel.projectName;
+  bool get _newProject => _viewModel.isNewProject;
+  String? get _selection => _viewModel.selection;
+  CardSide get _side => _viewModel.side;
 
   @override
   void initState() {
     super.initState();
-    _selection = _design.layers
-        .where((layer) => layer.kind == LayerKind.name && !layer.hidden)
-        .firstOrNull
-        ?.id;
+    _projectNameController = TextEditingController(text: _projectName);
   }
 
   @override
   void dispose() {
+    _viewModel.dispose();
+    _projectNameController.dispose();
     _errorFocus.dispose();
     super.dispose();
   }
 
-  bool get _unsaved => _newProject || _design != _accepted;
+  bool get _unsaved => _viewModel.hasUnsavedChanges;
+
+  void _changeProjectName(String value) {
+    _viewModel.changeProjectName(value);
+  }
+
+  String? _normalizedProjectName() {
+    final before = _projectName;
+    final normalized = _viewModel.normalizeProjectName();
+    if (normalized == null) {
+      _request++;
+      return null;
+    }
+    if (normalized != before) {
+      _projectNameController.value = TextEditingValue(
+        text: normalized,
+        selection: TextSelection.collapsed(offset: normalized.length),
+      );
+    }
+    return normalized;
+  }
 
   Future<bool> _guardDraft() async {
     if (!_unsaved) return true;
     final choice = await showUnsavedChangesDialog(context);
     if (!mounted || choice == UnsavedChangesChoice.stay) return false;
     if (choice == UnsavedChangesChoice.discard) return true;
-    return _save(preserveSessionOnFailure: true);
+    return _save(preserveSessionOnFailure: true, completePendingExit: false);
   }
 
   Future<bool> _prepareActiveManagement(String key) async {
     if (key != widget.activeKey) return true;
-    if (_saving) return false;
+    if (_viewModel.saving) return false;
+    _pendingExit = null;
     _editorKey.currentState?.finishInlineEdit();
     return _guardDraft();
   }
@@ -489,72 +363,66 @@ class _CardSessionState extends State<_CardSession> {
   Future<void> _renameProject(String key, String projectName) async {
     await widget.onRename(key, projectName);
     if (mounted && key == widget.activeKey) {
-      setState(() => _projectName = projectName);
+      _viewModel.applyExternalRename(projectName);
+      _projectNameController.text = projectName;
     }
   }
 
   Future<void> _leaveCard(VoidCallback action) async {
-    if (_saving) return;
+    if (_viewModel.saving) return;
     _editorKey.currentState?.finishInlineEdit();
-    if (!await _guardDraft() || !mounted) return;
-    _request++;
-    action();
+    if (_exitPromptOpen) {
+      _pendingExit = action;
+      return;
+    }
+    if (!_unsaved) {
+      _pendingExit = null;
+      _request++;
+      action();
+      return;
+    }
+
+    // Keep the latest requested destination while a single prompt is open.
+    // A failed Save leaves this intent available for the toolbar Save retry.
+    _pendingExit = action;
+    _exitPromptOpen = true;
+    final choice = await showUnsavedChangesDialog(context);
+    _exitPromptOpen = false;
+    if (!mounted) return;
+    if (choice == UnsavedChangesChoice.stay) {
+      _pendingExit = null;
+      return;
+    }
+    if (choice == UnsavedChangesChoice.discard) {
+      _completePendingExit();
+      return;
+    }
+
+    // _save completes the pending exit after storage and collection
+    // publication succeed. On failure it retains the intent for a retry.
+    await _save(preserveSessionOnFailure: true);
   }
 
-  void _announce(String message, {bool dismissible = false}) {
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(message),
-          action: dismissible
-              ? SnackBarAction(
-                  label: 'Dismiss',
-                  onPressed: () =>
-                      ScaffoldMessenger.of(context).hideCurrentSnackBar(),
-                )
-              : null,
-          duration: const Duration(seconds: 2),
-          behavior: SnackBarBehavior.floating,
-          margin: const EdgeInsets.fromLTRB(16, 0, 16, 76),
-        ),
-      );
+  void _completePendingExit() {
+    final pending = _pendingExit;
+    _pendingExit = null;
+    if (pending == null) return;
+    _request++;
+    pending();
   }
 
   void _select(String? id) {
-    if (_saving || _selection == id) return;
-    setState(() {
-      _selection = id;
-      _request++;
-    });
+    if (_viewModel.saving || _selection == id) return;
+    _viewModel.select(id);
+    _request++;
   }
 
   void _change(CardDesign next) {
-    if (_saving || identical(_design, next)) return;
-    setState(() {
-      _past.add(_design);
-      if (_past.length > 100) _past.removeAt(0);
-      _future.clear();
-      _showDraft(next);
-    });
-  }
-
-  bool _hasNewContactQr(CardDesign before, CardDesign after, CardSide side) {
-    for (final layer in after.layersFor(side)) {
-      if (layer.kind != LayerKind.qr || layer.qrMode != QrContentMode.contact) {
-        continue;
-      }
-      final previous = before.findOn(side, layer.id);
-      if (previous?.kind != LayerKind.qr ||
-          previous?.qrMode != QrContentMode.contact) {
-        return true;
-      }
-    }
-    return false;
+    if (_viewModel.change(next)) _pruneUnusedAssetsAndQrFeedback();
   }
 
   Future<void> _pickSize() async {
-    if (_saving) return;
+    if (_viewModel.saving) return;
     final dimensions = await showDialog<CardDimensions>(
       context: context,
       builder: (context) => _CardSizeDialog(initial: _design.dimensions),
@@ -564,171 +432,176 @@ class _CardSessionState extends State<_CardSession> {
     }
   }
 
-  void _showDraft(CardDesign next) {
+  void _pruneUnusedAssetsAndQrFeedback() {
     _request++;
-    _design = next;
-    _error = null;
-    if (_selection != null && next.findOn(_side, _selection!) == null) {
-      _selection = null;
-    }
+    _editorKey.currentState?.showQrFeedback(null);
     // History can restore a removed image. Release it only after its last reference.
     if (_assets.isNotEmpty) {
-      final live = {
-        for (final design in [_accepted, next, ..._past, ..._future])
-          for (final layer in [...design.layers, ...design.backLayers])
-            ?layer.imageId,
-      };
+      final live = _viewModel.liveImageIds();
       _assets.removeWhere((id, _) => !live.contains(id));
     }
   }
 
-  void _restore(List<CardDesign> from, List<CardDesign> to) {
-    if (_saving || from.isEmpty) return;
-    setState(() {
-      to.add(_design);
-      final next = from.removeLast();
-      final frontChanged = !listEquals(_design.layers, next.layers);
-      final backChanged = !listEquals(_design.backLayers, next.backLayers);
-      if (frontChanged != backChanged) {
-        _side = frontChanged ? CardSide.front : CardSide.back;
-      }
-      _showDraft(next);
-    });
+  void _restore({required bool redo}) {
+    final changed = redo ? _viewModel.redo() : _viewModel.undo();
+    if (changed) _pruneUnusedAssetsAndQrFeedback();
   }
 
   bool _validate() {
-    try {
-      _design.contact;
-      return true;
-    } on FormatException catch (error) {
-      final field = _design.layers.firstWhere(
-        (l) => l.requiredContact && error.message.startsWith(l.kind.name),
-        orElse: () => _design.layers.firstWhere((l) => l.requiredContact),
-      );
-      setState(() {
-        _side = CardSide.front;
-        _selection = field.id;
-        _error = error.message == invalidEmailMessage
-            ? 'Enter a valid email address.'
-            : 'Complete all three fields.';
-      });
-      _errorFocus.requestFocus();
-      return false;
-    }
+    if (_viewModel.validateContact()) return true;
+    _errorFocus.requestFocus();
+    return false;
   }
 
-  void _cancel() => _finish(_accepted);
-
-  void _finish(CardDesign accepted) {
-    setState(() {
-      _accepted = accepted;
-      _past.clear();
-      _future.clear();
-      _showDraft(_accepted);
-    });
-  }
-
-  Future<bool> _save({bool preserveSessionOnFailure = false}) async {
-    if (_saving) return false;
-    // Finish any inline edit first so Apply never persists a stale or
+  Future<bool> _save({
+    bool preserveSessionOnFailure = false,
+    bool completePendingExit = true,
+  }) async {
+    if (_viewModel.saving) return false;
+    // Finish any inline edit first so Save never persists a stale or
     // whitespace-only optional layer.
     final previousSide = _side;
     final previousSelection = _selection;
     _editorKey.currentState?.finishInlineEdit();
+    final projectName = _normalizedProjectName();
+    if (projectName == null) return false;
     if (!_validate()) {
       if (preserveSessionOnFailure && mounted) {
-        setState(() {
-          _side = previousSide;
-          _selection = previousSelection;
-        });
+        _viewModel.focusLayer(side: previousSide, layerId: previousSelection);
       }
       return false;
     }
     final design = _design;
-    final qrIssues = design.validateQrPayloads();
+    final qrIssues = _viewModel.validateQrPayloads();
     if (qrIssues.isNotEmpty) {
-      final sides = qrIssues
-          .map((issue) => issue.side == CardSide.front ? 'Front' : 'Back')
-          .toSet()
-          .join(' and ');
-      setState(() {
-        _error =
-            '$sides QR code exceeds 2,331 UTF-8 bytes. Correct the contact data, edit the QR, or remove it before saving.';
-        _storageError = null;
-      });
-      _errorFocus.requestFocus();
+      const message =
+          'QR exceeds 2,331 bytes. Shorten contact fields, edit/remove it.';
+      final issue = qrIssues.first;
+      _viewModel.setQrIssue(
+        message: message,
+        side: issue.side,
+        layerId: issue.layerId,
+        showInBanner: _viewModel.mode != EditorMode.edit,
+      );
+      if (_viewModel.mode == EditorMode.edit) {
+        _editorKey.currentState?.showQrFeedback(message);
+      }
       return false;
     }
-    setState(() {
-      _saving = true;
-      _error = null;
-      _storageError = null;
-      _request++;
-    });
+    _viewModel.beginSave();
+    _request++;
     try {
-      final snapshot = DesignSnapshot(
-        design: design,
+      final snapshot = _viewModel.buildSnapshot(
         images: _assets.map((id, asset) => MapEntry(id, asset.bytes)),
-        savedAt: DateTime.now().toUtc(),
-        projectName: _projectName,
+        projectName: projectName,
       );
       await widget.onSave(snapshot);
     } catch (_) {
       if (!mounted) return false;
-      setState(() {
-        _saving = false;
-        _storageError = 'Could not save this card. Try Save again.';
-      });
+      _viewModel.finishSaveFailure();
       return false;
     }
     if (!mounted) return false;
-    _saving = false;
-    _newProject = false;
-    _finish(design);
-    _announce('Card saved on this device.');
+    _viewModel.finishSaveSuccess(
+      acceptedDesign: design,
+      projectName: projectName,
+    );
+    _pruneUnusedAssetsAndQrFeedback();
+    if (completePendingExit) _completePendingExit();
     return true;
   }
 
-  void _switch(_View next) {
-    if (_saving || _view == next) return;
-    if (_view == _View.edit) {
+  void _switchMode(EditorMode next) {
+    if (_viewModel.saving || _viewModel.mode == next) return;
+    if (_viewModel.mode == EditorMode.edit) {
       _editorKey.currentState?.finishInlineEdit();
       if (!_validate()) return;
     }
-    setState(() {
-      _view = next;
-      _request++;
-      if (next == _View.edit || next == _View.twoD) _motion = null;
-    });
+    _viewModel.switchMode(next);
+    _request++;
   }
 
+  void _switchPreviewStyle(PreviewStyle next) {
+    if (_viewModel.saving || _viewModel.previewStyle == next) return;
+    _viewModel.switchPreviewStyle(next);
+    _request++;
+  }
+
+  void _toggleGrid() => _viewModel.toggleGrid();
+
   void _switchSide(CardSide next) {
-    if (_saving || _side == next) return;
+    if (_viewModel.saving || _side == next) return;
     _editorKey.currentState?.finishInlineEdit();
-    setState(() {
-      _selection = null;
-      _request++;
-      _side = next;
+    _viewModel.switchSide(next);
+    _request++;
+  }
+
+  void _reviewQrIssue() {
+    final message = _viewModel.consumeQrIssueForReview();
+    if (message == null) return;
+    _request++;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _editorKey.currentState?.showQrFeedback(message);
     });
   }
 
   Future<({String id, double aspect})?> _image() async {
+    _editorKey.currentState?.showImageFeedback(null);
     final request = ++_request;
     try {
       final image = await pickCardImage();
       if (!mounted || request != _request || image == null) return null;
+      _editorKey.currentState?.showImageFeedback(null);
       String id;
       do {
         id = 'asset-${_imageNumber++}';
       } while (_assets.containsKey(id));
       _assets[id] = (bytes: image.bytes, provider: image.provider);
       return (id: id, aspect: image.aspect);
+    } on OversizedCardImageException {
+      rethrow;
     } catch (_) {
       if (mounted && request == _request) {
-        _announce('Choose a valid PNG or JPEG up to 8 MB.');
+        _editorKey.currentState?.showImageFeedback(
+          'Choose a valid PNG or JPEG image.',
+        );
       }
       return null;
     }
+  }
+
+  Future<({String id, double aspect})?> _imageFromUrl(Uri uri) async {
+    _editorKey.currentState?.showImageFeedback(null);
+    final request = ++_request;
+    final image = await pickCardImageFromUrl(uri);
+    if (!mounted || request != _request) return null;
+    _editorKey.currentState?.showImageFeedback(null);
+    String id;
+    do {
+      id = 'asset-${_imageNumber++}';
+    } while (_assets.containsKey(id));
+    _assets[id] = (bytes: image.bytes, provider: image.provider);
+    return (id: id, aspect: image.aspect);
+  }
+
+  Future<({String id, double aspect, String? feedback})?>
+  _compressAndStoreImage(Uint8List bytes) async {
+    _editorKey.currentState?.showImageFeedback(null);
+    final request = ++_request;
+    final image = await compressAndDecodeCardImage(bytes);
+    if (!mounted || request != _request) return null;
+    String id;
+    do {
+      id = 'asset-${_imageNumber++}';
+    } while (_assets.containsKey(id));
+    _assets[id] = (bytes: image.bytes, provider: image.provider);
+    final before = formatImageSize(image.originalBytes);
+    final after = formatImageSize(image.compressedBytes);
+    return (
+      id: id,
+      aspect: image.aspect,
+      feedback: 'Image compressed ($before → $after) and added to card.',
+    );
   }
 
   Future<String?> _font() async {
@@ -747,7 +620,7 @@ class _CardSessionState extends State<_CardSession> {
   }
 
   KeyEventResult _shortcut(FocusNode node, KeyEvent event) {
-    if (_saving ||
+    if (_viewModel.saving ||
         event is KeyUpEvent ||
         FocusManager.instance.primaryFocus?.context
                 ?.findAncestorWidgetOfExactType<EditableText>() !=
@@ -759,26 +632,13 @@ class _CardSessionState extends State<_CardSession> {
     final command = keys.isMetaPressed || keys.isControlPressed;
     final layer = _design.findOn(_side, _selection ?? '');
     if (command && key == LogicalKeyboardKey.keyZ) {
-      if (keys.isShiftPressed) {
-        _restore(_future, _past);
-      } else {
-        _restore(_past, _future);
-      }
+      _restore(redo: keys.isShiftPressed);
     } else if (key == LogicalKeyboardKey.escape) {
       _select(null);
     } else if (key == LogicalKeyboardKey.bracketRight ||
         key == LogicalKeyboardKey.bracketLeft) {
-      final layers = _design
-          .layersFor(_side)
-          .where((layer) => !layer.hidden)
-          .toList();
-      if (layers.isEmpty) return KeyEventResult.handled;
       final step = key == LogicalKeyboardKey.bracketRight ? 1 : -1;
-      final currentIndex = layers.indexWhere((item) => item.id == _selection);
-      final index = currentIndex < 0
-          ? (step < 0 ? layers.length - 1 : 0)
-          : (currentIndex + step + layers.length) % layers.length;
-      _select(layers[index].id);
+      if (_viewModel.cycleSelection(step)) _request++;
     } else if (layer == null) {
       return KeyEventResult.ignored;
     } else if (key == LogicalKeyboardKey.delete ||
@@ -815,52 +675,90 @@ class _CardSessionState extends State<_CardSession> {
   }
 
   void _toggleMotion() {
-    if (_motion != null) {
-      setState(() => _motion = null);
+    if (_viewModel.motion != null) {
+      _viewModel.setMotion(null);
       return;
     }
     late final Stream<Offset> stream;
-    stream = phoneMotion(() {
-      if (!mounted || !identical(_motion, stream)) return;
-      setState(() => _motion = null);
-      _announce('Phone motion is unavailable. Drag the card to swing it.');
-    });
-    setState(() => _motion = stream);
+    void unavailable() {
+      if (!mounted) return;
+      _viewModel.handleMotionUnavailable(stream);
+    }
+
+    stream =
+        widget.phoneMotionForTesting?.call(unavailable) ??
+        phoneMotion(unavailable);
+    _viewModel.setMotion(stream);
   }
 
   Future<void> _export() async {
-    if (_saving) return;
-    if (_accepted.hasPlaceholderContact) {
-      _announce(
-        'Add a real name, role, and email before exporting contact details.',
-        dismissible: true,
-      );
+    if (_viewModel.saving) return;
+    late final BusinessCard contact;
+    try {
+      contact = _accepted.contact;
+    } on FormatException catch (error) {
+      _viewModel.setExportNotice(switch (error.message) {
+        invalidEmailMessage => 'Enter a valid email address.',
+        invalidPhoneMessage => 'Enter a valid phone number.',
+        _ => 'Add name and role before export.',
+      });
       return;
     }
+    if (_accepted.hasPlaceholderContact) {
+      _viewModel.setExportNotice('Add name and role before export.');
+      return;
+    }
+    final request = _request;
     final result = await showContactExportDialog(
       context,
-      contact: _accepted.contact,
-      hasUnsavedChanges: !identical(_design, _accepted),
+      contact: contact,
+      hasUnsavedChanges: _viewModel.hasDraftDesignDelta,
+      onExportDesign: () => _exportCurrentDesign(),
     );
-    if (!mounted || result == null) return;
+    if (!mounted || request != _request || result == null) return;
     final label = switch (result.format) {
       ContactExportFormat.vcard => 'vCard',
       ContactExportFormat.json => 'JSON',
     };
-    _announce(
+    _viewModel.setExportNotice(
       result.outcome == ContactExportOutcome.downloaded
           ? 'Downloaded ${result.filename}.'
           : '$label copied to clipboard.',
     );
   }
 
+  Future<void> _exportCurrentDesign() async {
+    final snapshot = DesignSnapshot(
+      design: _accepted,
+      images: _assets.map((id, asset) => MapEntry(id, asset.bytes)),
+      projectName: _projectName,
+    );
+    final result = await showExportDesignDialog(
+      context,
+      snapshot: snapshot,
+      hasUnsavedChanges: _unsaved,
+    );
+    if (!mounted || result == null) return;
+    _viewModel.setExportNotice(
+      result.outcome == DesignExportOutcome.downloaded
+          ? 'Downloaded ${result.filename}.'
+          : 'Design JSON copied to clipboard.',
+    );
+  }
+
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: _viewModel,
+    builder: (context, _) => _buildScaffold(context),
+  );
+
+  Widget _buildScaffold(BuildContext context) {
     final images = _assets.map<String, ImageProvider>(
       (id, asset) => MapEntry(id, asset.provider),
     );
-    final error = _error ?? _storageError;
-    final editing = _view == _View.edit;
+    final error = _viewModel.error;
+    final saving = _viewModel.saving;
+    final editing = _viewModel.mode == EditorMode.edit;
     final small =
         MediaQuery.sizeOf(context).width <
         430 * MediaQuery.textScalerOf(context).scale(14) / 14;
@@ -869,37 +767,36 @@ class _CardSessionState extends State<_CardSession> {
         !kIsWeb &&
         (defaultTargetPlatform == TargetPlatform.iOS ||
             defaultTargetPlatform == TargetPlatform.android);
+    final desktopEdit = editing && !small;
     return Scaffold(
       body: SafeArea(
         child: Column(
           children: [
-            Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton.icon(
-                onPressed: _saving ? null : () => _leaveCard(widget.onBack),
-                icon: const Icon(Icons.arrow_back),
-                label: const Text('Welcome'),
-              ),
-            ),
             _Header(
-              view: _view,
-              select: _saving ? null : _switch,
+              mode: _viewModel.mode,
+              select: saving ? null : _switchMode,
               projectName: _projectName,
               unsaved: _unsaved,
+              projectNameController: _projectNameController,
+              projectNameEditable: editing && _newProject,
+              projectNameEnabled: !saving,
+              projectNameError: _viewModel.projectNameError,
+              onProjectNameChanged: _changeProjectName,
+              onProjectNameSubmitted: (_) => _normalizedProjectName(),
               collection: CardCollectionButton(
                 key: widget.collectionButton,
                 cards: widget.cards,
                 savedCards: widget.savedCards,
                 activeKey: widget.activeKey,
-                onSelected: _saving
+                onSelected: saving
                     ? null
                     : (key) {
                         if (key != widget.activeKey) {
                           _leaveCard(() => widget.onOpen(key));
                         }
                       },
-                onCreate: _saving ? null : () => _leaveCard(widget.onCreate),
-                onCreateProject: _saving
+                onCreate: saving ? null : () => _leaveCard(widget.onCreate),
+                onCreateProject: saving
                     ? null
                     : (result) =>
                           _leaveCard(() => widget.onCreateProject(result)),
@@ -907,64 +804,187 @@ class _CardSessionState extends State<_CardSession> {
                 onRename: _renameProject,
                 onDuplicate: widget.onDuplicate,
                 onDelete: widget.onDelete,
+                onExportDesign: widget.onExportDesign,
+                onImportDesign: widget.onImportDesign,
                 onPrepareActiveManagement: _prepareActiveManagement,
               ),
               actions: [
-                if (editing && !small)
+                if (small)
                   IconButton(
-                    tooltip: 'Add QR code',
-                    onPressed: _saving
+                    tooltip: 'Export contact',
+                    onPressed: saving
                         ? null
-                        : () => _editorKey.currentState?.openAddQrDialog(),
-                    icon: const Icon(Icons.qr_code_2),
+                        : () {
+                            _viewModel.setExportNotice(null);
+                            _export();
+                          },
+                    icon: const Icon(Icons.ios_share_outlined),
+                  )
+                else
+                  Tooltip(
+                    message: 'Export contact',
+                    child: OutlinedButton.icon(
+                      onPressed: saving
+                          ? null
+                          : () {
+                              _viewModel.setExportNotice(null);
+                              _export();
+                            },
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(0, 34),
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      icon: const Icon(Icons.file_download_outlined, size: 16),
+                      label: const Text('Export'),
+                    ),
                   ),
-                IconButton(
-                  tooltip: 'Export contact',
-                  onPressed: _saving ? null : _export,
-                  icon: const Icon(Icons.share_outlined),
-                ),
                 if (editing && small) ...[
-                  IconButton(
-                    tooltip: 'Cancel',
-                    onPressed: _saving ? null : _cancel,
-                    icon: const Icon(Icons.close),
-                  ),
                   IconButton.filled(
                     tooltip: 'Save',
-                    onPressed: _saving ? null : () => _save(),
+                    onPressed: saving ? null : () => _save(),
                     icon: const Icon(Icons.save_outlined),
                   ),
                 ] else if (editing) ...[
-                  TextButton(
-                    onPressed: _saving ? null : _cancel,
-                    style: TextButton.styleFrom(
-                      foregroundColor: Colors.black87,
-                    ),
-                    child: const Text('Cancel'),
-                  ),
+                  const SizedBox(width: 6),
                   FilledButton(
-                    onPressed: _saving ? null : () => _save(),
+                    onPressed: saving ? null : () => _save(),
                     style: FilledButton.styleFrom(
-                      backgroundColor: Colors.black87,
+                      backgroundColor: StudioColors.ink,
+                      foregroundColor: Colors.white,
+                      minimumSize: const Size(0, 34),
+                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     ),
                     child: const Text('Save'),
                   ),
-                ] else if (phone && !reduced && _view != _View.twoD)
-                  IconButton(
-                    tooltip: _motion == null
-                        ? 'Enable phone motion'
-                        : 'Disable phone motion',
-                    isSelected: _motion != null,
-                    onPressed: _toggleMotion,
-                    icon: const Icon(Icons.vibration),
-                    selectedIcon: const Icon(
-                      Icons.vibration,
-                      color: Color(0xff235ade),
-                    ),
+                ] else if (phone &&
+                    !reduced &&
+                    _viewModel.mode == EditorMode.preview &&
+                    _viewModel.previewStyle == PreviewStyle.hanging)
+                  Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        tooltip: _viewModel.motion == null
+                            ? 'Enable phone motion'
+                            : 'Disable phone motion',
+                        isSelected: _viewModel.motion != null,
+                        onPressed: () {
+                          _viewModel.clearMotionNotice();
+                          _toggleMotion();
+                        },
+                        icon: const Icon(Icons.vibration),
+                        selectedIcon: const Icon(
+                          Icons.vibration,
+                          color: StudioColors.ink,
+                        ),
+                      ),
+                    ],
                   ),
               ],
             ),
-            if (_saving)
+            if (_viewModel.exportNotice != null ||
+                _viewModel.motionNotice != null)
+              Semantics(
+                liveRegion: true,
+                child: Padding(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: small ? 12 : 28,
+                    vertical: 4,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (_viewModel.exportNotice != null)
+                        Text(
+                          'Export: ${_viewModel.exportNotice}',
+                          key: const ValueKey('export-feedback'),
+                          style: const TextStyle(fontSize: 11),
+                        ),
+                      if (_viewModel.motionNotice != null)
+                        Text(
+                          'Motion: ${_viewModel.motionNotice}',
+                          key: const ValueKey('motion-feedback'),
+                          style: const TextStyle(fontSize: 11),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            if (_viewModel.qrNotice != null)
+              Semantics(
+                liveRegion: true,
+                child: Padding(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: small ? 12 : 28,
+                    vertical: 4,
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          _viewModel.qrNotice!,
+                          key: const ValueKey('qr-feedback'),
+                          maxLines: 2,
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: _reviewQrIssue,
+                        child: const Text('Edit QR'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            if (_viewModel.saveNotice != null)
+              Semantics(
+                liveRegion: true,
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: small ? 12 : 28,
+                      vertical: 4,
+                    ),
+                    child: Text(
+                      _viewModel.saveNotice!,
+                      key: const ValueKey('save-feedback'),
+                    ),
+                  ),
+                ),
+              ),
+            if (_viewModel.storageError != null)
+              Semantics(
+                liveRegion: true,
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: small ? 12 : 28,
+                      vertical: 4,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            _viewModel.storageError!,
+                            key: const ValueKey('save-error-feedback'),
+                            textAlign: TextAlign.right,
+                          ),
+                        ),
+                        TextButton.icon(
+                          onPressed: saving ? null : () => _save(),
+                          icon: const Icon(Icons.refresh, size: 18),
+                          label: const Text('Retry save'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            if (saving)
               const LinearProgressIndicator(semanticsLabel: 'Saving card'),
             if (error != null)
               Focus(
@@ -973,42 +993,38 @@ class _CardSessionState extends State<_CardSession> {
                   liveRegion: true,
                   child: Container(
                     width: double.infinity,
-                    padding: const EdgeInsets.symmetric(
-                      vertical: 8,
+                    padding: EdgeInsets.symmetric(
+                      vertical: small ? 4 : 8,
                       horizontal: 16,
                     ),
-                    color: const Color(0xffffeeeb),
-                    child: Text(
-                      error,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(color: Color(0xff992411)),
+                    color: StudioColors.errorSurface,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          error,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(color: StudioColors.errorText),
+                        ),
+                      ],
                     ),
                   ),
                 ),
               ),
-            if (editing)
-              _EditionPicker(
-                edition: _design.edition,
+            if (editing && !desktopEdit)
+              _EditorControls(
                 dimensions: _design.dimensions,
-                enabled: !_saving,
-                onChanged: (edition) => _change(_design.withEdition(edition)),
+                enabled: !saving,
                 onSize: _pickSize,
-                side: _side,
-                onSideChanged: _switchSide,
-              )
-            else
-              _EditionSummary(
-                edition: _design.edition,
-                dimensions: _design.dimensions,
                 side: _side,
                 onSideChanged: _switchSide,
               ),
             Expanded(
               child: editing
                   ? ExcludeFocus(
-                      excluding: _saving,
+                      excluding: saving,
                       child: AbsorbPointer(
-                        absorbing: _saving,
+                        absorbing: saving,
                         child: Focus(
                           autofocus: true,
                           onKeyEvent: _shortcut,
@@ -1017,72 +1033,288 @@ class _CardSessionState extends State<_CardSession> {
                             design: _design,
                             side: _side,
                             images: images,
+                            dimensions: desktopEdit ? _design.dimensions : null,
+                            onSize: desktopEdit && !saving ? _pickSize : null,
+                            onSideChanged: desktopEdit && !saving
+                                ? _switchSide
+                                : null,
                             onChanged: (next) {
-                              if (_design.hasPlaceholderContact &&
-                                  _hasNewContactQr(_design, next, _side)) {
-                                setState(() {
-                                  _error = 'Add a real name, role, and email before adding a contact QR code.';
-                                });
-                                _errorFocus.requestFocus();
+                              if (next.hasPlaceholderContact &&
+                                  _viewModel.hasNewContactQr(next, _side)) {
+                                _viewModel.clearError();
+                                _editorKey.currentState?.showQrFeedback(
+                                  'Add name & role before a contact QR.',
+                                );
                                 return;
                               }
                               _change(next);
                             },
                             pickImage: _image,
+                            pickImageFromUrl: _imageFromUrl,
+                            compressImage: _compressAndStoreImage,
                             pickFont: _font,
                             selectedId: _selection,
                             onSelect: _select,
-                            onUndo: _past.isEmpty
+                            onUndo: !_viewModel.canUndo
                                 ? null
-                                : () => _restore(_past, _future),
-                            onRedo: _future.isEmpty
+                                : () => _restore(redo: false),
+                            onRedo: !_viewModel.canRedo
                                 ? null
-                                : () => _restore(_future, _past),
+                                : () => _restore(redo: true),
                           ),
                         ),
                       ),
                     )
-                  : _view == _View.twoD
-                  ? _Card2DView(
-                      cardSize: Size(_design.width, _design.height),
-                      face: CardFace(
-                        design: _design,
-                        images: images,
-                        side: _side,
-                        finish: _design.edition == CardEdition.foil
-                            ? const CardFinishSurface(
-                                finish: CardFinish.static,
-                                phase: 0,
-                              )
-                            : null,
-                      ),
-                    )
-                  : HangingPreview(
-                      grid: _view == _View.grid,
-                      cardSize: Size(_design.width, _design.height),
-                      motion: reduced ? null : _motion,
-                      face: CardFace(
-                        design: _design,
-                        images: images,
-                        side: _side,
-                      ),
-                      finishFace: _design.edition == CardEdition.foil
-                          ? (phase) => CardFace(
-                              design: _design,
-                              images: images,
-                              side: _side,
-                              finish: ValueListenableBuilder<double>(
-                                valueListenable: phase,
-                                builder: (context, value, _) =>
-                                    CardFinishSurface(
-                                      finish: reduced
-                                          ? CardFinish.static
-                                          : CardFinish.painted,
-                                      phase: value,
+                  : LayoutBuilder(
+                      builder: (context, previewBox) {
+                        final isHanging =
+                            _viewModel.previewStyle == PreviewStyle.hanging;
+                        final compactH = previewBox.maxHeight < 410;
+                        return Stack(
+                          clipBehavior: Clip.hardEdge,
+                          children: [
+                            Positioned.fill(
+                              child: isHanging
+                                  ? HangingPreview(
+                                      key: _hangingKey,
+                                      grid: _viewModel.showGrid,
+                                      zoom: _viewModel.previewZoom,
+                                      side: _side,
+                                      onSideChanged: _switchSide,
+                                      isFoil:
+                                          _design.edition == CardEdition.foil,
+                                      cardSize: Size(
+                                        _design.width,
+                                        _design.height,
+                                      ),
+                                      motion: reduced
+                                          ? null
+                                          : _viewModel.motion,
+                                      face: CardFace(
+                                        design: _design,
+                                        images: images,
+                                        side: CardSide.front,
+                                      ),
+                                      backFace: CardFace(
+                                        design: _design,
+                                        images: images,
+                                        side: CardSide.back,
+                                      ),
+                                      finishFace:
+                                          _design.edition == CardEdition.foil
+                                          ? (phase) => CardFace(
+                                              design: _design,
+                                              images: images,
+                                              side: CardSide.front,
+                                              finish:
+                                                  ValueListenableBuilder<
+                                                    double
+                                                  >(
+                                                    valueListenable: phase,
+                                                    builder:
+                                                        (
+                                                          context,
+                                                          value,
+                                                          _,
+                                                        ) => CardFinishSurface(
+                                                          finish: reduced
+                                                              ? CardFinish
+                                                                    .static
+                                                              : CardFinish
+                                                                    .painted,
+                                                          phase: value,
+                                                        ),
+                                                  ),
+                                            )
+                                          : null,
+                                      backFinishFace:
+                                          _design.edition == CardEdition.foil
+                                          ? (phase) => CardFace(
+                                              design: _design,
+                                              images: images,
+                                              side: CardSide.back,
+                                              finish:
+                                                  ValueListenableBuilder<
+                                                    double
+                                                  >(
+                                                    valueListenable: phase,
+                                                    builder:
+                                                        (
+                                                          context,
+                                                          value,
+                                                          _,
+                                                        ) => CardFinishSurface(
+                                                          finish: reduced
+                                                              ? CardFinish
+                                                                    .static
+                                                              : CardFinish
+                                                                    .painted,
+                                                          phase: value,
+                                                        ),
+                                                  ),
+                                            )
+                                          : null,
+                                    )
+                                  : CardOrbitPreview(
+                                      key: _orbitKey,
+                                      grid: _viewModel.showGrid,
+                                      zoom: _viewModel.previewZoom,
+                                      orbitEnabled: _viewModel.orbitEnabled,
+                                      cardSize: Size(
+                                        _design.width,
+                                        _design.height,
+                                      ),
+                                      side: _side,
+                                      onSideChanged: _switchSide,
+                                      isFoil:
+                                          _design.edition == CardEdition.foil,
+                                      frontFace: CardFace(
+                                        design: _design,
+                                        images: images,
+                                        side: CardSide.front,
+                                      ),
+                                      backFace: CardFace(
+                                        design: _design,
+                                        images: images,
+                                        side: CardSide.back,
+                                      ),
+                                      frontFinishFace:
+                                          _design.edition == CardEdition.foil
+                                          ? (phase) => CardFace(
+                                              design: _design,
+                                              images: images,
+                                              side: CardSide.front,
+                                              finish:
+                                                  ValueListenableBuilder<
+                                                    double
+                                                  >(
+                                                    valueListenable: phase,
+                                                    builder:
+                                                        (
+                                                          context,
+                                                          value,
+                                                          _,
+                                                        ) => CardFinishSurface(
+                                                          finish: reduced
+                                                              ? CardFinish
+                                                                    .static
+                                                              : CardFinish
+                                                                    .painted,
+                                                          phase: value,
+                                                        ),
+                                                  ),
+                                            )
+                                          : null,
+                                      backFinishFace:
+                                          _design.edition == CardEdition.foil
+                                          ? (phase) => CardFace(
+                                              design: _design,
+                                              images: images,
+                                              side: CardSide.back,
+                                              finish:
+                                                  ValueListenableBuilder<
+                                                    double
+                                                  >(
+                                                    valueListenable: phase,
+                                                    builder:
+                                                        (
+                                                          context,
+                                                          value,
+                                                          _,
+                                                        ) => CardFinishSurface(
+                                                          finish: reduced
+                                                              ? CardFinish
+                                                                    .static
+                                                              : CardFinish
+                                                                    .painted,
+                                                          phase: value,
+                                                        ),
+                                                  ),
+                                            )
+                                          : null,
                                     ),
+                            ),
+                            Positioned(
+                              top: 14,
+                              left: 16,
+                              child: Semantics(
+                                label:
+                                    'Card size ${_sizeLabel(_design.dimensions)}',
+                                excludeSemantics: true,
+                                child: Material(
+                                  color: const Color(0xebffffff),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(
+                                      StudioMetrics.radiusMd,
+                                    ),
+                                    side: const BorderSide(
+                                      color: StudioColors.border,
+                                    ),
+                                  ),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 6,
+                                    ),
+                                    child: Text(
+                                      'Size · ${_sizeLabel(_design.dimensions)}',
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w500,
+                                        color: StudioColors.textPrimary,
+                                      ),
+                                    ),
+                                  ),
+                                ),
                               ),
-                            )
-                          : null,
+                            ),
+                            Positioned(
+                              left: 12,
+                              right: 12,
+                              bottom: compactH ? 8 : 16,
+                              child: Center(
+                                child: PreviewToolbar(
+                                  zoom: _viewModel.previewZoom,
+                                  onZoomChanged: _viewModel.setPreviewZoom,
+                                  side: _side,
+                                  onFlip: () {
+                                    if (isHanging) {
+                                      _hangingKey.currentState?.flip();
+                                    } else {
+                                      _orbitKey.currentState?.flip();
+                                    }
+                                  },
+                                  onSpinOrOrbit: () {
+                                    if (isHanging) {
+                                      _hangingKey.currentState?.spin360();
+                                    } else {
+                                      _viewModel.toggleOrbit();
+                                    }
+                                  },
+                                  orbitEnabled: _viewModel.orbitEnabled,
+                                  onReset: () {
+                                    _viewModel.resetPreviewZoom();
+                                    if (isHanging) {
+                                      _hangingKey.currentState?.reset();
+                                    } else {
+                                      _orbitKey.currentState?.reset();
+                                    }
+                                  },
+                                  showGrid: _viewModel.showGrid,
+                                  onToggleGrid: _toggleGrid,
+                                  isHanging: isHanging,
+                                  onSelectHanging: (hanging) =>
+                                      _switchPreviewStyle(
+                                        hanging
+                                            ? PreviewStyle.hanging
+                                            : PreviewStyle.card,
+                                      ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        );
+                      },
                     ),
             ),
           ],
@@ -1092,58 +1324,17 @@ class _CardSessionState extends State<_CardSession> {
   }
 }
 
-class _Card2DView extends StatelessWidget {
-  const _Card2DView({required this.cardSize, required this.face});
-
-  final Size cardSize;
-  final Widget face;
-
-  @override
-  Widget build(BuildContext context) => ColoredBox(
-    color: Colors.white,
-    child: LayoutBuilder(
-      builder: (context, constraints) {
-        const padding = 24.0;
-        final availableWidth = math.max(
-          0.0,
-          constraints.maxWidth - padding * 2,
-        );
-        final availableHeight = math.max(
-          0.0,
-          constraints.maxHeight - padding * 2,
-        );
-        final scale = math.min(
-          availableWidth / cardSize.width,
-          availableHeight / cardSize.height,
-        );
-        return Center(
-          child: SizedBox(
-            key: const Key('read-only-2d-card'),
-            width: cardSize.width * scale,
-            height: cardSize.height * scale,
-            child: FittedBox(fit: BoxFit.contain, child: face),
-          ),
-        );
-      },
-    ),
-  );
-}
-
-class _EditionPicker extends StatelessWidget {
-  const _EditionPicker({
-    required this.edition,
+class _EditorControls extends StatelessWidget {
+  const _EditorControls({
     required this.dimensions,
     required this.enabled,
-    required this.onChanged,
     required this.onSize,
     required this.side,
     required this.onSideChanged,
   });
 
-  final CardEdition edition;
   final CardDimensions dimensions;
   final bool enabled;
-  final ValueChanged<CardEdition> onChanged;
   final VoidCallback onSize;
   final CardSide side;
   final ValueChanged<CardSide> onSideChanged;
@@ -1151,26 +1342,13 @@ class _EditionPicker extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Container(
     width: double.infinity,
-    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
     decoration: const BoxDecoration(
-      color: Colors.white,
-      border: Border(bottom: BorderSide(color: Color(0xffe7e8ea))),
+      color: StudioColors.surface,
+      border: Border(bottom: BorderSide(color: StudioColors.border)),
     ),
     child: LayoutBuilder(
       builder: (context, constraints) {
-        final choices = Semantics(
-          label: 'Card edition',
-          child: _PillSegmented<CardEdition>(
-            segments: const [
-              (CardEdition.classic, 'Classic'),
-              (CardEdition.foil, 'Foil'),
-            ],
-            selected: edition,
-            enabled: enabled,
-            onChanged: onChanged,
-            fill: constraints.maxWidth < 440,
-          ),
-        );
         final size = Tooltip(
           message: 'Card size',
           child: OutlinedButton.icon(
@@ -1182,52 +1360,18 @@ class _EditionPicker extends StatelessWidget {
             ),
           ),
         );
-        if (constraints.maxWidth < 440) {
-          return Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            children: [
-              SizedBox(
-                width: 100,
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.centerLeft,
-                  child: Text(
-                    'Edition · ${_editionLabel(edition)}',
-                    style: const TextStyle(fontWeight: FontWeight.w700),
-                  ),
-                ),
-              ),
-              SizedBox(width: 145, child: choices),
-              SizedBox(width: 135, child: size),
-              SizedBox(
-                width: 145,
-                child: _CardSidePicker(
-                  side: side,
-                  onChanged: onSideChanged,
-                  enabled: enabled,
-                  fill: true,
-                ),
-              ),
-            ],
-          );
-        }
         return Wrap(
           alignment: WrapAlignment.spaceBetween,
           crossAxisAlignment: WrapCrossAlignment.center,
           spacing: 12,
           runSpacing: 8,
           children: [
-            Text(
-              'Edition · ${_editionLabel(edition)}',
-              style: const TextStyle(fontWeight: FontWeight.w700),
-            ),
-            choices,
             size,
             _CardSidePicker(
               side: side,
               onChanged: onSideChanged,
               enabled: enabled,
+              fill: constraints.maxWidth < 440,
             ),
           ],
         );
@@ -1275,6 +1419,18 @@ class _CardSizeDialogState extends State<_CardSizeDialog> {
     return double.tryParse(text.trim());
   }
 
+  CardDimensions? _presetDimensions(CardFormatPreset preset) {
+    final base = _presets[preset]?.$2;
+    if (base == null) return null;
+    return base.withOrientation(_draft.orientation);
+  }
+
+  String _presetLabel(CardFormatPreset preset) {
+    final (name, _) = _presets[preset]!;
+    final dimensions = _presetDimensions(preset);
+    return dimensions == null ? name : '$name (${dimensions.label})';
+  }
+
   CardDimensions? _edit() {
     final width = _number(_width.text);
     final height = _number(_height.text);
@@ -1288,16 +1444,13 @@ class _CardSizeDialogState extends State<_CardSizeDialog> {
     final dimensions = error == null ? CardDimensions(width!, height!) : null;
     setState(() {
       _error = error;
-      if (dimensions != null && dimensions != _draft) {
-        _draft = dimensions;
-        _selectedPreset = CardFormatPreset.custom;
-      }
+      if (dimensions != null) _draft = dimensions;
     });
     return dimensions;
   }
 
   void _preset(CardFormatPreset preset) {
-    final base = _presets[preset]?.$2 ?? _draft;
+    final base = _presetDimensions(preset) ?? _draft;
     setState(() {
       _draft = base;
       _selectedPreset = preset;
@@ -1318,230 +1471,209 @@ class _CardSizeDialogState extends State<_CardSizeDialog> {
   }
 
   void _apply() {
-    final dimensions = _edit();
-    if (dimensions != null) Navigator.of(context).pop(dimensions);
+    if (_error == null) Navigator.of(context).pop(_draft);
   }
 
   Widget _orientationControl(BuildContext context) {
     final orientation = _draft.orientation;
-    final enabled = _error == null && orientation != CardOrientation.square;
-    final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
-    if (MediaQuery.sizeOf(context).width < 400 * textScale) {
-      return Semantics(
-        label: 'Card orientation',
-        child: Wrap(
-          spacing: 8,
-          children: [
-            for (final value in const [
-              CardOrientation.horizontal,
-              CardOrientation.vertical,
-            ])
-              ChoiceChip(
-                label: Text(
-                  value == CardOrientation.horizontal
-                      ? 'Horizontal'
-                      : 'Vertical',
-                ),
-                selected: orientation == value,
-                onSelected: enabled ? (_) => _orientation(value) : null,
-              ),
-            if (orientation == CardOrientation.square)
-              const ChoiceChip(
-                label: Text('Square'),
-                selected: true,
-                onSelected: null,
-              ),
-          ],
+    if (orientation == CardOrientation.square) return const SizedBox.shrink();
+    final enabled = _error == null;
+    return StudioSegmented<CardOrientation>(
+      semanticsLabel: 'Card orientation',
+      enabled: enabled,
+      value: orientation,
+      onChanged: _orientation,
+      items: const [
+        (
+          value: CardOrientation.horizontal,
+          label: 'Horizontal',
+          icon: Icons.crop_landscape_rounded,
+          semanticLabel: 'Horizontal',
         ),
-      );
-    }
-    return Semantics(
-      label: 'Card orientation',
-      child: SegmentedButton<CardOrientation>(
-        showSelectedIcon: false,
-        segments: [
-          const ButtonSegment(
-            value: CardOrientation.horizontal,
-            label: Text('Horizontal'),
-          ),
-          const ButtonSegment(
-            value: CardOrientation.vertical,
-            label: Text('Vertical'),
-          ),
-          if (orientation == CardOrientation.square)
-            const ButtonSegment(
-              value: CardOrientation.square,
-              label: Text('Square'),
-            ),
-        ],
-        selected: {orientation},
-        onSelectionChanged: enabled
-            ? (values) => _orientation(values.first)
-            : null,
-      ),
+        (
+          value: CardOrientation.vertical,
+          label: 'Vertical',
+          icon: Icons.crop_portrait_rounded,
+          semanticLabel: 'Vertical',
+        ),
+      ],
     );
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Card size'),
-    content: SingleChildScrollView(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          DropdownButtonFormField<CardFormatPreset>(
-            key: ValueKey(('card-size-preset', _selectedPreset)),
-            initialValue: _selectedPreset,
-            isExpanded: true,
-            decoration: const InputDecoration(
-              labelText: 'Preset',
-              border: OutlineInputBorder(),
-            ),
-            items: [
-              for (final MapEntry(key: preset, value: (name, size))
-                  in _presets.entries)
-                DropdownMenuItem(
-                  value: preset,
-                  child: Text(size == null ? name : '$name (${size.label})'),
+  Widget build(BuildContext context) => StudioDialog(
+    title: 'Card size',
+    subtitle: 'Set trim dimensions in millimetres.',
+    width: 400,
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const StudioFieldLabel('Preset'),
+        DropdownButtonFormField<CardFormatPreset>(
+          key: ValueKey(('card-size-preset', _selectedPreset)),
+          initialValue: _selectedPreset,
+          isExpanded: true,
+          decoration: studioInputDecoration(dense: true),
+          dropdownColor: StudioColors.surface,
+          items: [
+            for (final MapEntry(key: preset, value: (_, _)) in _presets.entries)
+              DropdownMenuItem(
+                value: preset,
+                child: Text(
+                  _presetLabel(preset),
+                  style: const TextStyle(fontSize: 13),
                 ),
-            ],
-            selectedItemBuilder: (context) => [
-              for (final (name, _) in _presets.values)
-                FittedBox(
-                  alignment: Alignment.centerLeft,
-                  fit: BoxFit.scaleDown,
-                  child: Text(name),
-                ),
-            ],
-            onChanged: (value) {
-              if (value != null) _preset(value);
-            },
-          ),
-          const SizedBox(height: 16),
-          _orientationControl(context),
-          const SizedBox(height: 16),
-          TextField(
-            key: const ValueKey('card-size-width'),
-            controller: _width,
-            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-            decoration: const InputDecoration(
-              labelText: 'Width (mm)',
-              border: OutlineInputBorder(),
-            ),
-            onChanged: (_) => _edit(),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            key: const ValueKey('card-size-height'),
-            controller: _height,
-            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-            decoration: const InputDecoration(
-              labelText: 'Height (mm)',
-              border: OutlineInputBorder(),
-            ),
-            onChanged: (_) => _edit(),
-          ),
-          if (_error != null) ...[
-            const SizedBox(height: 8),
-            Semantics(
-              liveRegion: true,
-              child: Text(
-                _error!,
-                style: TextStyle(color: Theme.of(context).colorScheme.error),
               ),
-            ),
           ],
+          selectedItemBuilder: (context) => [
+            for (final MapEntry(key: preset, value: (_, _)) in _presets.entries)
+              FittedBox(
+                alignment: Alignment.centerLeft,
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  _presetLabel(preset),
+                  style: const TextStyle(
+                    fontSize: 13,
+                    color: StudioColors.textPrimary,
+                  ),
+                ),
+              ),
+          ],
+          onChanged: (value) {
+            if (value != null) _preset(value);
+          },
+        ),
+        if (_draft.orientation != CardOrientation.square) ...[
+          const SizedBox(height: 16),
+          const StudioFieldLabel('Orientation'),
+          _orientationControl(context),
         ],
-      ),
+        const SizedBox(height: 16),
+        if (_selectedPreset == CardFormatPreset.custom) ...[
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const StudioFieldLabel('Width (mm)'),
+                    TextField(
+                      key: const ValueKey('card-size-width'),
+                      controller: _width,
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
+                      decoration: studioInputDecoration(dense: true),
+                      onChanged: (_) => _edit(),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const StudioFieldLabel('Height (mm)'),
+                    TextField(
+                      key: const ValueKey('card-size-height'),
+                      controller: _height,
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
+                      decoration: studioInputDecoration(dense: true),
+                      onChanged: (_) => _edit(),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ] else if (_presetDimensions(_selectedPreset)
+            case final dimensions?) ...[
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: StudioColors.surfaceSubtle,
+              borderRadius: BorderRadius.circular(StudioMetrics.radiusMd),
+              border: Border.all(color: StudioColors.border),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Width',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: StudioColors.textMuted,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '${_sizeMm(dimensions.widthMm)} mm',
+                        style: const TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: StudioColors.textPrimary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 24),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Height',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: StudioColors.textMuted,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '${_sizeMm(dimensions.heightMm)} mm',
+                        style: const TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: StudioColors.textPrimary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+        if (_error != null) ...[
+          const SizedBox(height: 12),
+          StudioNotice(
+            message: _error!,
+            tone: StudioNoticeTone.error,
+            liveRegion: true,
+          ),
+        ],
+      ],
     ),
     actions: [
-      TextButton(
+      StudioSecondaryButton(
+        label: 'Cancel',
         onPressed: () => Navigator.of(context).pop(),
-        child: const Text('Cancel'),
       ),
-      FilledButton(onPressed: _apply, child: const Text('Apply size')),
+      StudioPrimaryButton(
+        label: 'Apply size',
+        onPressed: _error == null ? _apply : null,
+      ),
     ],
-  );
-}
-
-class _EditionSummary extends StatelessWidget {
-  const _EditionSummary({
-    required this.edition,
-    required this.dimensions,
-    required this.side,
-    required this.onSideChanged,
-  });
-
-  final CardEdition edition;
-  final CardDimensions dimensions;
-  final CardSide side;
-  final ValueChanged<CardSide> onSideChanged;
-
-  @override
-  Widget build(BuildContext context) => Container(
-    width: double.infinity,
-    // Compact vertical padding: the side picker makes this bar taller
-    // than the old label-only summary, and the preview below needs the
-    // height to keep its motion hint visible at small heights.
-    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-    decoration: const BoxDecoration(
-      color: Colors.white,
-      border: Border(bottom: BorderSide(color: Color(0xffe7e8ea))),
-    ),
-    child: LayoutBuilder(
-      builder: (context, constraints) {
-        final editionLabel = Semantics(
-          label: '${_editionLabel(edition)} edition',
-          excludeSemantics: true,
-          child: Text(
-            'Edition · ${_editionLabel(edition)}',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontWeight: FontWeight.w700),
-          ),
-        );
-        final sizeLabel = Semantics(
-          label: 'Card size ${_sizeLabel(dimensions)}',
-          excludeSemantics: true,
-          child: Text(
-            'Size · ${_sizeLabel(dimensions)}',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontWeight: FontWeight.w700),
-          ),
-        );
-        final picker = _CardSidePicker(
-          side: side,
-          onChanged: onSideChanged,
-          fill: constraints.maxWidth < 560,
-        );
-        // One row when it fits: wrapping the picker below the labels
-        // shrinks the preview enough to drop its hint/footer content.
-        if (constraints.maxWidth >= 560) {
-          return Row(
-            children: [
-              Flexible(child: editionLabel),
-              const SizedBox(width: 18),
-              Flexible(child: sizeLabel),
-              const SizedBox(width: 18),
-              picker,
-            ],
-          );
-        }
-        return Wrap(
-          spacing: 18,
-          runSpacing: 4,
-          children: [
-            editionLabel,
-            sizeLabel,
-            // Full-width on its own line when narrow: at large text
-            // intrinsic pill widths exceed the bar and overflow.
-            SizedBox(width: constraints.maxWidth, child: picker),
-          ],
-        );
-      },
-    ),
   );
 }
 
@@ -1559,91 +1691,18 @@ class _CardSidePicker extends StatelessWidget {
   final bool fill;
 
   @override
-  Widget build(BuildContext context) => Semantics(
-    label: 'Card side',
-    child: _PillSegmented<CardSide>(
-      segments: const [(CardSide.front, 'Front'), (CardSide.back, 'Back')],
-      selected: side,
-      enabled: enabled,
-      onChanged: onChanged,
-      fill: fill,
-    ),
+  Widget build(BuildContext context) => StudioSegmented<CardSide>(
+    semanticsLabel: 'Card side',
+    items: const [
+      (value: CardSide.front, label: 'Front', icon: null, semanticLabel: null),
+      (value: CardSide.back, label: 'Back', icon: null, semanticLabel: null),
+    ],
+    value: side,
+    enabled: enabled,
+    expand: fill,
+    onChanged: onChanged,
   );
 }
-
-/// The header mode pill style, shared by the view, edition and side
-/// pickers so every segmented control reads the same way.
-class _PillSegmented<T> extends StatelessWidget {
-  const _PillSegmented({
-    required this.segments,
-    required this.selected,
-    required this.onChanged,
-    this.enabled = true,
-    this.fill = false,
-  });
-
-  final List<(T value, String label)> segments;
-  final T selected;
-  final ValueChanged<T>? onChanged;
-  final bool enabled;
-  final bool fill;
-
-  @override
-  Widget build(BuildContext context) {
-    Widget button((T value, String label) segment) {
-      final isSelected = segment.$1 == selected;
-      return Semantics(
-        selected: isSelected,
-        child: TextButton(
-          onPressed: enabled && onChanged != null
-              ? () => onChanged!(segment.$1)
-              : null,
-          style: TextButton.styleFrom(
-            minimumSize: const Size(0, 40),
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            padding: EdgeInsets.symmetric(horizontal: fill ? 4 : 14),
-            foregroundColor: isSelected
-                ? Colors.white
-                : const Color(0xff424247),
-            backgroundColor: isSelected
-                ? const Color(0xff242426)
-                : Colors.transparent,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(11),
-            ),
-          ),
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Text(
-              segment.$2,
-              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 16),
-            ),
-          ),
-        ),
-      );
-    }
-
-    return Container(
-      padding: const EdgeInsets.all(4),
-      decoration: BoxDecoration(
-        color: const Color(0xffefeff1),
-        borderRadius: BorderRadius.circular(14),
-      ),
-      child: Row(
-        mainAxisSize: fill ? MainAxisSize.max : MainAxisSize.min,
-        children: [
-          for (final segment in segments)
-            fill ? Expanded(child: button(segment)) : button(segment),
-        ],
-      ),
-    );
-  }
-}
-
-String _editionLabel(CardEdition edition) => switch (edition) {
-  CardEdition.classic => 'Classic',
-  CardEdition.foil => 'Foil',
-};
 
 String _sizeMm(double value) => formatMm(value);
 
@@ -1651,118 +1710,176 @@ String _sizeLabel(CardDimensions dimensions) => dimensions.label;
 
 class _Header extends StatelessWidget {
   const _Header({
-    required this.view,
+    required this.mode,
     required this.select,
     required this.collection,
     required this.actions,
     this.projectName,
     this.unsaved = false,
+    this.projectNameController,
+    this.projectNameEditable = false,
+    this.projectNameEnabled = true,
+    this.projectNameError,
+    this.onProjectNameChanged,
+    this.onProjectNameSubmitted,
   });
-  final _View view;
-  final ValueChanged<_View>? select;
+  final EditorMode mode;
+  final ValueChanged<EditorMode>? select;
   final Widget collection;
   final List<Widget> actions;
   final String? projectName;
   final bool unsaved;
+  final TextEditingController? projectNameController;
+  final bool projectNameEditable;
+  final bool projectNameEnabled;
+  final String? projectNameError;
+  final ValueChanged<String>? onProjectNameChanged;
+  final ValueChanged<String>? onProjectNameSubmitted;
 
   @override
   Widget build(BuildContext context) {
     final width = MediaQuery.sizeOf(context).width;
-    final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
-    final compact = width < 860 * scale;
-    final veryCompact = width < 520 * scale;
+    final scale = StudioBreakpoints.textScale(context);
+    final wide = width >= StudioBreakpoints.headerWide * scale;
+    final medium = !wide && width >= StudioBreakpoints.headerMedium * scale;
+    final veryCompact = width < StudioBreakpoints.headerMedium * scale;
     final brand = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (width >= 300)
-          const Icon(Icons.layers_outlined, size: 28, color: Colors.black),
-        if (width >= 300) const SizedBox(width: 6),
+        if (width >= 320)
+          const Icon(Icons.layers_outlined, size: 19, color: StudioColors.ink),
+        if (width >= 320) const SizedBox(width: 6),
         const Text(
           'Cardmaker',
           style: TextStyle(
-            fontSize: 24,
-            letterSpacing: -.9,
-            fontWeight: FontWeight.w900,
-            color: Colors.black,
+            fontSize: 15,
+            letterSpacing: -.35,
+            fontWeight: FontWeight.w800,
+            color: StudioColors.ink,
           ),
         ),
       ],
     );
     final modes = SizedBox(
-      width: compact ? double.infinity : 322 * scale,
-      child: _PillSegmented<_View>(
-        segments: [for (final item in _View.values) (item, item.label)],
-        selected: view,
-        onChanged: select,
-        fill: true,
+      width: veryCompact ? double.infinity : null,
+      child: StudioSegmented<EditorMode>(
+        items: [
+          for (final item in EditorMode.values)
+            (value: item, label: item.label, icon: null, semanticLabel: null),
+        ],
+        value: mode,
+        enabled: select != null,
+        expand: veryCompact,
+        onChanged: select ?? (_) {},
       ),
     );
+    final cardsBtn = SizedBox(width: wide ? 104 : 96, child: collection);
     return Container(
       decoration: const BoxDecoration(
-        border: Border(bottom: BorderSide(color: Color(0xffdedfe3))),
+        color: StudioColors.surface,
+        border: Border(bottom: BorderSide(color: StudioColors.border)),
       ),
       padding: EdgeInsets.symmetric(
-        horizontal: compact ? 14 : 28,
-        vertical: 12,
+        horizontal: veryCompact ? 10 : 14,
+        vertical: veryCompact ? 4 : 8,
       ),
-      child: Column(
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Row(
+      child: wide
+          // Wide desktop: ONE clean 52px header bar matching the HTML.
+          ? Row(
+              children: [
+                brand,
+                if (projectName != null) ...[
+                  const SizedBox(width: 10),
+                  Container(width: 1, height: 18, color: StudioColors.border),
+                  const SizedBox(width: 10),
+                  Flexible(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 250),
+                      child: _projectStatus(),
+                    ),
+                  ),
+                ],
+                const SizedBox(width: 12),
+                modes,
+                const Spacer(),
+                cardsBtn,
+                const SizedBox(width: 6),
+                ...actions,
+              ],
+            )
+          : medium
+          // Medium / half-screen: EXACTLY matches the HTML 2-row header.
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
                   children: [
                     Flexible(
+                      flex: 0,
                       child: FittedBox(
                         fit: BoxFit.scaleDown,
                         alignment: Alignment.centerLeft,
                         child: brand,
                       ),
                     ),
-                    SizedBox(width: compact ? 4 : 16),
-                    SizedBox(
-                      width: width < 1150 * scale ? 48 : 208,
-                      child: collection,
+                    if (projectName != null) ...[
+                      const SizedBox(width: 8),
+                      Container(
+                        width: 1,
+                        height: 18,
+                        color: StudioColors.border,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(child: _projectStatus()),
+                    ] else
+                      const Spacer(),
+                    const SizedBox(width: 10),
+                    Flexible(
+                      flex: 0,
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerRight,
+                        child: modes,
+                      ),
                     ),
                   ],
                 ),
-              ),
-              if (!compact) modes,
-              if (!compact)
-                Expanded(
-                  child: Row(
-                    children: [
-                      if (projectName != null) ...[
-                        Expanded(child: _projectStatus()),
-                        const SizedBox(width: 12),
-                      ],
-                      ...actions,
-                    ],
-                  ),
-                ),
-              if (compact) ...actions,
-            ],
-          ),
-          if (compact) ...[
-            const SizedBox(height: 8),
-            if (projectName != null && !veryCompact)
-              Row(
-                children: [
-                  Expanded(child: modes),
-                  const SizedBox(width: 12),
-                  SizedBox(width: 220 * scale, child: _projectStatus()),
-                ],
-              )
-            else ...[
-              if (projectName != null) ...[
-                _projectStatus(),
                 const SizedBox(height: 8),
+                Row(children: [cardsBtn, const SizedBox(width: 6), ...actions]),
               ],
-              modes,
-            ],
-          ],
-        ],
-      ),
+            )
+          // Narrow mobile (320px / 1.8× text): compact stacked layout.
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Row(
+                        children: [
+                          Flexible(
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerLeft,
+                              child: brand,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          SizedBox(width: 44, child: collection),
+                        ],
+                      ),
+                    ),
+                    ...actions,
+                  ],
+                ),
+                const SizedBox(height: 6),
+                if (projectName != null) ...[
+                  _projectStatus(),
+                  const SizedBox(height: 6),
+                ],
+                modes,
+              ],
+            ),
     );
   }
 
@@ -1778,22 +1895,101 @@ class _Header extends StatelessWidget {
           ? Semantics(
               label: 'Unsaved',
               child: ExcludeSemantics(
-                child: Text(
-                  'Unsaved',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: Color(0xff8a4b00),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: StudioColors.warningSurface,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: StudioColors.warningText,
+                          shape: BoxShape.circle,
+                        ),
+                        child: SizedBox(width: 6, height: 6),
+                      ),
+                      SizedBox(width: 5),
+                      Flexible(
+                        child: Text(
+                          'Unsaved',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: StudioColors.warningText,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
             )
           : null;
+      if (projectNameEditable) {
+        final field = TextField(
+          key: const ValueKey('project-name-editor'),
+          controller: projectNameController,
+          enabled: projectNameEnabled,
+          textInputAction: TextInputAction.done,
+          style: const TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+            color: StudioColors.textPrimary,
+          ),
+          decoration: InputDecoration(
+            hintText: 'Project name',
+            errorText: projectNameError,
+            isDense: true,
+            filled: true,
+            fillColor: Colors.transparent,
+            hoverColor: StudioColors.surfaceSubtle,
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 8,
+              vertical: 6,
+            ),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(StudioMetrics.radiusSm),
+              borderSide: BorderSide.none,
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(StudioMetrics.radiusSm),
+              borderSide: BorderSide.none,
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(StudioMetrics.radiusSm),
+              borderSide: const BorderSide(color: StudioColors.ink),
+            ),
+          ),
+          onChanged: onProjectNameChanged,
+          onSubmitted: onProjectNameSubmitted,
+        );
+        if (constraints.maxWidth < 132) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [field, ?status],
+          );
+        }
+        return Row(
+          children: [
+            Expanded(child: field),
+            if (status != null) ...[const SizedBox(width: 8), status],
+          ],
+        );
+      }
       if (constraints.maxWidth < 132) {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
-          children: [label, if (status != null) status],
+          children: [label, ?status],
         );
       }
       return Row(

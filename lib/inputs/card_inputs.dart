@@ -9,10 +9,35 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sensors_plus/sensors_plus.dart';
 
+import '../theme/studio_dialog.dart';
+import '../theme/studio_theme.dart';
+import 'image_compress.dart';
+import 'image_url_fetch.dart';
+
 const int _maxImageEdge = 2048;
 const int _maxSourceEdge = 20000;
 const int _maxSourcePixels = 100000000;
 const double _standardGravity = 9.80665;
+
+/// Maximum raw image file size accepted before offering compression (50 MiB).
+const int maxSourceCardImageBytes = 50 * 1024 * 1024;
+
+/// Thrown when a valid PNG/JPEG exceeds [maxCardImageBytes] (8 MiB) so the UI
+/// can show its size and ask the user whether to compress it to proceed.
+class OversizedCardImageException implements Exception {
+  const OversizedCardImageException({required this.bytes});
+
+  final Uint8List bytes;
+  int get byteLength => bytes.length;
+}
+
+/// Formats a byte count cleanly for UI feedback (e.g. `13.4 MB` or `842 KB`).
+String formatImageSize(int bytes) {
+  if (bytes >= 1024 * 1024) {
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+  return '${math.max(1, (bytes / 1024).round())} KB';
+}
 
 /// Opens a searchable font catalog. An empty result restores the bundled font;
 /// null means the user cancelled.
@@ -134,92 +159,82 @@ class _FontPickerState extends State<_FontPicker> {
     } else if (query.isNotEmpty && visibleUsed.isEmpty) {
       rows.add((heading: null, family: null, empty: true));
     }
-    final theme = Theme.of(context);
-    final selectedColor = theme.colorScheme.primary.withValues(alpha: .10);
-    return Dialog(
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final height =
-              (MediaQuery.sizeOf(context).height -
-                      MediaQuery.viewInsetsOf(context).vertical -
-                      40)
-                  .clamp(220.0, 560.0);
-          return SizedBox(
-            width: 440,
-            height: height,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          'Choose a font',
-                          style: theme.textTheme.titleLarge,
+    final selectedColor = StudioColors.selectedSurface;
+    return StudioDialog(
+      title: 'Choose a font',
+      width: 440,
+      maxHeight: 560,
+      scrollable: false,
+      contentPadding: const EdgeInsets.fromLTRB(20, 12, 20, 8),
+      content: SizedBox(
+        height: 440,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            TextField(
+              controller: _search,
+              autofocus: true,
+              decoration: studioInputDecoration(
+                hintText: 'Search fonts',
+                dense: true,
+                prefixIcon: const Icon(
+                  Icons.search,
+                  size: 18,
+                  color: StudioColors.textMuted,
+                ),
+              ),
+              onChanged: (value) => setState(() => _query = value),
+            ),
+            if (_error != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 10),
+                child: StudioNotice(
+                  message: _error!,
+                  tone: StudioNoticeTone.error,
+                  liveRegion: true,
+                ),
+              ),
+            if (_loading)
+              const Padding(
+                padding: EdgeInsets.only(top: 8),
+                child: LinearProgressIndicator(minHeight: 2),
+              ),
+            const SizedBox(height: 8),
+            Expanded(
+              child: ListView.builder(
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
+                itemCount: rows.length,
+                itemBuilder: (context, index) {
+                  final row = rows[index];
+                  if (row.heading case final heading?) {
+                    return _sectionLabel(heading);
+                  }
+                  if (row.empty) {
+                    return const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 20),
+                      child: Text(
+                        'No fonts match that search.',
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: StudioColors.textMuted,
                         ),
                       ),
-                      IconButton(
-                        tooltip: 'Close',
-                        onPressed: () => Navigator.of(context).pop(),
-                        icon: const Icon(Icons.close),
-                      ),
-                    ],
-                  ),
-                  TextField(
-                    controller: _search,
-                    autofocus: true,
-                    decoration: const InputDecoration(
-                      hintText: 'Search fonts',
-                      prefixIcon: Icon(Icons.search),
-                      isDense: true,
-                    ),
-                    onChanged: (value) => setState(() => _query = value),
-                  ),
-                  if (_error != null)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 8),
-                      child: Text(
-                        _error!,
-                        style: TextStyle(color: theme.colorScheme.error),
-                      ),
-                    ),
-                  if (_loading) const LinearProgressIndicator(),
-                  const SizedBox(height: 8),
-                  Expanded(
-                    child: ListView.builder(
-                      keyboardDismissBehavior:
-                          ScrollViewKeyboardDismissBehavior.onDrag,
-                      itemCount: rows.length,
-                      itemBuilder: (context, index) {
-                        final row = rows[index];
-                        if (row.heading case final heading?) {
-                          return _sectionLabel(heading);
-                        }
-                        if (row.empty) {
-                          return const Padding(
-                            padding: EdgeInsets.symmetric(vertical: 20),
-                            child: Text('No fonts match that search.'),
-                          );
-                        }
-                        return _fontTile(row.family!, selectedColor);
-                      },
-                    ),
-                  ),
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: TextButton(
-                      onPressed: () => Navigator.of(context).pop(),
-                      child: const Text('Cancel'),
-                    ),
-                  ),
-                ],
+                    );
+                  }
+                  return _fontTile(row.family!, selectedColor);
+                },
               ),
             ),
-          );
-        },
+          ],
+        ),
       ),
+      actions: [
+        StudioSecondaryButton(
+          label: 'Cancel',
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+      ],
     );
   }
 
@@ -228,7 +243,15 @@ class _FontPickerState extends State<_FontPicker> {
 
   Widget _sectionLabel(String label) => Padding(
     padding: const EdgeInsets.fromLTRB(8, 12, 8, 4),
-    child: Text(label, style: Theme.of(context).textTheme.labelMedium),
+    child: Text(
+      label.toUpperCase(),
+      style: const TextStyle(
+        fontSize: 11,
+        fontWeight: FontWeight.w600,
+        letterSpacing: 0.4,
+        color: StudioColors.textMuted,
+      ),
+    ),
   );
 
   Widget _fontTile(String family, Color selectedColor) {
@@ -237,9 +260,12 @@ class _FontPickerState extends State<_FontPicker> {
         (family == 'Roboto' && widget.currentFamily.isEmpty);
     return Material(
       color: selected ? selectedColor : Colors.transparent,
-      borderRadius: BorderRadius.circular(10),
+      borderRadius: BorderRadius.circular(StudioMetrics.radiusMd),
       child: ListTile(
         dense: true,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(StudioMetrics.radiusMd),
+        ),
         visualDensity: VisualDensity.compact,
         title: Row(
           children: [
@@ -256,12 +282,15 @@ class _FontPickerState extends State<_FontPicker> {
             if (family.isEmpty || family == 'Roboto')
               const Padding(
                 padding: EdgeInsets.only(right: 8),
-                child: Text('Default', style: TextStyle(fontSize: 11)),
+                child: Text(
+                  'Default',
+                  style: TextStyle(fontSize: 11, color: StudioColors.textMuted),
+                ),
               ),
           ],
         ),
         trailing: selected
-            ? Icon(Icons.check, color: Theme.of(context).colorScheme.primary)
+            ? const Icon(Icons.check, size: 18, color: StudioColors.ink)
             : null,
         enabled: !_loading,
         onTap: _loading
@@ -289,17 +318,64 @@ pickCardImage() async {
   if (file == null) return null;
 
   final length = await file.length();
-  if (length <= 0 || length > maxCardImageBytes) {
-    throw const FormatException('Image must be between 1 byte and 8 MiB.');
+  if (length <= 0 || length > maxSourceCardImageBytes) {
+    throw const FormatException('Image must be between 1 byte and 50 MB.');
   }
   final bytes = await file.readAsBytes();
-  if (bytes.length != length || bytes.length > maxCardImageBytes) {
+  if (bytes.length != length || bytes.length > maxSourceCardImageBytes) {
     throw const FormatException(
-      'Image changed or exceeded the 8 MiB limit while reading.',
+      'Image changed or exceeded the 50 MB limit while reading.',
     );
+  }
+  _imageDimensions(bytes);
+  if (bytes.length > maxCardImageBytes) {
+    throw OversizedCardImageException(bytes: bytes);
   }
   final image = await decodeCardImage(bytes);
   return (bytes: bytes, provider: image.provider, aspect: image.aspect);
+}
+
+/// Downloads a PNG or JPEG from [uri], validates it, and keeps its encoded bytes
+/// with its bounded provider. Throws [OversizedCardImageException] when the
+/// image exceeds 8 MiB (up to 50 MiB) so the UI can offer compression.
+Future<({Uint8List bytes, ResizeImage provider, double aspect})>
+pickCardImageFromUrl(Uri uri) async {
+  final bytes = await fetchImageBytesFromUrl(
+    uri,
+    maxBytes: maxSourceCardImageBytes,
+  );
+  _imageDimensions(bytes);
+  if (bytes.length > maxCardImageBytes) {
+    throw OversizedCardImageException(bytes: bytes);
+  }
+  final image = await decodeCardImage(bytes);
+  return (bytes: bytes, provider: image.provider, aspect: image.aspect);
+}
+
+/// Compresses an oversized PNG/JPEG down to [maxCardImageBytes] and validates
+/// the resulting bytes through [decodeCardImage].
+Future<
+  ({
+    Uint8List bytes,
+    ResizeImage provider,
+    double aspect,
+    int originalBytes,
+    int compressedBytes,
+  })
+>
+compressAndDecodeCardImage(Uint8List bytes) async {
+  final compressed = await compressCardImageBytes(
+    bytes,
+    maxBytes: maxCardImageBytes,
+  );
+  final image = await decodeCardImage(compressed);
+  return (
+    bytes: compressed,
+    provider: image.provider,
+    aspect: image.aspect,
+    originalBytes: bytes.length,
+    compressedBytes: compressed.length,
+  );
 }
 
 /// Validates imported or restored image bytes before the editor can use them.

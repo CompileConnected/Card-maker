@@ -44,17 +44,37 @@ void main() {
       }
     });
 
-    test('rejects blank email with the existing required-field error', () {
-      expect(
-        () => _card(email: '  '),
-        throwsA(
-          isA<FormatException>().having(
-            (error) => error.message,
-            'message',
-            'email must not be blank.',
-          ),
-        ),
+    test('allows blank email and optional phone number', () {
+      final card = BusinessCard(
+        id: 'card-phone',
+        name: 'Example Person',
+        role: 'Designer',
+        email: '  ',
+        phone: ' +62 812-3456-7890 ',
       );
+      expect(card.email, isEmpty);
+      expect(card.phone, '+62 812-3456-7890');
+    });
+
+    test('rejects invalid phone numbers when provided', () {
+      for (final phone in ['abc', '---', '123\n456']) {
+        expect(
+          () => BusinessCard(
+            id: 'card-1',
+            name: 'Example Person',
+            role: 'Designer',
+            phone: phone,
+          ),
+          throwsA(
+            isA<FormatException>().having(
+              (error) => error.message,
+              'message',
+              invalidPhoneMessage,
+            ),
+          ),
+          reason: phone,
+        );
+      }
     });
 
     test('validates JSON-created cards and leaves a saved value intact', () {

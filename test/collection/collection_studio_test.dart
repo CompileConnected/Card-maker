@@ -1,18 +1,17 @@
 import 'package:card_core/card_core.dart';
 import 'package:cardmaker/editor/card_editor.dart';
-import 'package:cardmaker/main.dart';
-import 'package:cardmaker/storage/local_card_store.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart' as mui;
 
+import '../support/cardmaker_launch.dart';
 import '../support/memory_card_store.dart';
 
 void main() {
   Future<void> pumpStudio(WidgetTester tester, MemoryCardStore store) async {
     tester.view.physicalSize = const Size(1280, 860);
     tester.view.devicePixelRatio = 1;
-    await tester.pumpWidget(CardMaker(store: store));
+    await pumpCardMakerInStudio(tester, store);
     await tester.pumpAndSettle();
   }
 
@@ -81,61 +80,71 @@ void main() {
       await tester.pump();
     }
 
-    await tester.pumpWidget(CardMaker(store: store));
+    await pumpCardMakerInStudio(tester, store);
     await tester.pumpAndSettle();
     final originalId = editor().design.contactId;
     await rename('First profile');
     await press('Save');
+    final originalKey = store.records.keys.single;
+    expect(
+      DesignSnapshot.decode(store.records[originalKey]!).design.contact.name,
+      'First profile',
+    );
     await choose('New Project');
     await press('Horizontal Card');
     await press('Next');
     await tester.enterText(
-      find.byWidgetPredicate(
-        (widget) =>
-            widget is mui.TextField &&
-            widget.decoration?.labelText == 'Project name',
-      ),
+      find.byKey(const ValueKey('project-name-editor')),
       'Second project',
     );
-    await press('Create');
+    await tester.pumpAndSettle();
     final secondContactId = editor().design.contactId;
     expect(secondContactId, isNot(originalId));
     expect(store.records, hasLength(1));
     await rename('Second profile');
     await press('Save');
     expect(store.records, hasLength(2));
-    expect(DesignSnapshot.decode(store.snapshot!).design.contactId, originalId);
+    expect(
+      DesignSnapshot.decode(store.records[originalKey]!).design.contactId,
+      originalId,
+    );
     expect(
       DesignSnapshot.decode(
         store.records.entries
-            .firstWhere((entry) => entry.key != legacyCardKey)
+            .firstWhere((entry) => entry.key != originalKey)
             .value!,
       ).design.contactId,
       secondContactId,
     );
 
     await rename('Unsaved name');
-    await choose('Untitled project');
+    await tap(find.byTooltip('Cards'));
+    await tap(find.byKey(ValueKey('saved-card-$originalKey')));
     await press('Stay');
     expect(editor().design.contact.name, 'Unsaved name');
     expect(editor().onUndo, isNotNull);
-    await choose('Untitled project');
+    await tap(find.byTooltip('Cards'));
+    await tap(find.byKey(ValueKey('saved-card-$originalKey')));
     await press('Discard');
     expect(editor().design.contact.name, 'First profile');
     expect(editor().onUndo, isNull);
 
-    await press('3D Grid');
+    await press('Preview');
+    await tap(find.byTooltip('Hanging (3D) view'));
+    await tap(find.byTooltip('Toggle grid'));
     await choose('Second project');
     expect(editor().design.contact.name, 'Second profile');
     expect(editor().onUndo, isNull);
 
     await tester.pumpWidget(const SizedBox.shrink());
-    await tester.pumpWidget(CardMaker(store: store));
+    await pumpCardMakerInStudio(tester, store);
     await tester.pumpAndSettle();
+    await tap(find.byTooltip('Cards'));
+    await tap(find.byKey(ValueKey('saved-card-$originalKey')));
     expect(editor().design.contact.name, 'First profile');
     await choose('Second project');
     expect(editor().design.contact.name, 'Second profile');
-    expect(store.records.keys, contains(legacyCardKey));
+    expect(store.records.keys, contains(originalKey));
     expect(store.records.keys, hasLength(2));
   });
 
@@ -423,4 +432,73 @@ void main() {
     await tester.pumpAndSettle();
     expect(store.records, isEmpty);
   });
+
+  testWidgets(
+    'duplicate saved names keep orientation and updated save moves first',
+    (tester) async {
+      final store = MemoryCardStore()
+        ..records['aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'] = saved(
+          'Shared profile',
+          'Shared profile',
+        );
+      final verticalDesign = CardDesign.fromTemplate(
+        CardTemplate.vertical,
+        contactId: 'vertical-id',
+      );
+      store.records['bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'] = DesignSnapshot(
+        projectName: 'Shared profile',
+        design: verticalDesign,
+        images: const {},
+        savedAt: DateTime.utc(2026, 12, 30),
+      ).encode();
+      await pumpStudio(tester, store);
+      await openGallery(tester);
+      await tester.tap(
+        find.byKey(
+          const ValueKey('saved-card-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final editor = tester.widget<CardEditor>(find.byType(CardEditor));
+      final role = editor.design.layers.firstWhere(
+        (layer) => layer.kind == LayerKind.role,
+      );
+      editor.onChanged(
+        editor.design.replace(role.copyWith(text: 'Updated first card')),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 5));
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+
+      await openGallery(tester);
+      final firstTop = tester
+          .getTopLeft(
+            find.byKey(
+              const ValueKey('saved-card-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'),
+            ),
+          )
+          .dy;
+      final secondTop = tester
+          .getTopLeft(
+            find.byKey(
+              const ValueKey('saved-card-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'),
+            ),
+          )
+          .dy;
+      expect(firstTop, lessThan(secondTop));
+      expect(
+        DesignSnapshot.decode(
+          store.records['aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa']!,
+        ).design.contact.role,
+        'Updated first card',
+      );
+      expect(
+        DesignSnapshot.decode(
+          store.records['bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb']!,
+        ).design.dimensions,
+        CardDimensions.usBusiness.swapped(),
+      );
+    },
+  );
 }

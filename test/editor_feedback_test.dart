@@ -2,11 +2,12 @@ import 'package:card_core/design.dart';
 import 'package:card_core/design_snapshot.dart';
 import 'package:cardmaker/card_face.dart';
 import 'package:cardmaker/editor/card_editor.dart';
-import 'package:cardmaker/main.dart';
+import 'package:cardmaker/editor/style_panel.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/cardmaker_launch.dart';
 import 'support/memory_card_store.dart';
 
 void main() {
@@ -14,7 +15,7 @@ void main() {
       tester.widget<CardEditor>(find.byType(CardEditor));
 
   Future<void> pumpStudio(WidgetTester tester, MemoryCardStore store) async {
-    await tester.pumpWidget(CardMaker(store: store));
+    await pumpCardMakerInStudio(tester, store);
     await tester.pumpAndSettle();
   }
 
@@ -23,7 +24,7 @@ void main() {
       await tester.tap(find.text('Front'));
       await tester.pumpAndSettle();
     }
-    await tester.tap(find.text('Add text'));
+    await tester.tap(find.byTooltip('Add text'));
     await tester.pumpAndSettle();
     return editor(tester).selectedId!;
   }
@@ -60,7 +61,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('whitespace optional text is removed on Apply', (tester) async {
+  testWidgets('whitespace optional text is removed on Save', (tester) async {
     final store = MemoryCardStore();
     await pumpStudio(tester, store);
     final caption = await addText(tester, 'Back');
@@ -110,24 +111,24 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('clearing required whitespace hides the contact field', (
+  testWidgets('clearing required whitespace deletes the contact field', (
     tester,
   ) async {
     await pumpStudio(tester, MemoryCardStore());
     await selectLayer(tester, 'name');
-    await tester.ensureVisible(find.byTooltip('Edit text'));
-    await tester.tap(find.byTooltip('Edit text'));
+    final nameLayer = find.byKey(const ValueKey('layer-name'));
+    await tester.tap(nameLayer);
+    await tester.pump(const Duration(milliseconds: 40));
+    await tester.tap(nameLayer);
     await tester.pumpAndSettle();
 
     await tester.enterText(inlineField('Mika Ito'), '   ');
     await tester.pump();
-    // Emptying the visible value hides the layer but retains valid contact
-    // data for export and lets it be individually restored.
+    // Clearing all text deletes the layer instead of leaving it hidden, and
+    // saving still succeeds for a card without that text layer.
     await tester.tap(find.text('Save'));
     await tester.pumpAndSettle();
-    expect(editor(tester).design.find('name')?.hidden, isTrue);
-    expect(editor(tester).design.find('name')?.text, 'Mika Ito');
-    expect(editor(tester).design.contact.name, 'Mika Ito');
+    expect(editor(tester).design.find('name'), isNull);
     expect(tester.takeException(), isNull);
   });
 
@@ -136,9 +137,16 @@ void main() {
   ) async {
     await pumpStudio(tester, MemoryCardStore());
     await selectLayer(tester, 'name');
-    expect(find.text('Hidden fields stay in contact exports.'), findsOneWidget);
-    await tester.ensureVisible(find.text('Hide on card'));
-    await tester.tap(find.text('Hide on card'));
+    expect(
+      find.byTooltip('Hide on card (stays in contact exports)'),
+      findsOneWidget,
+    );
+    final hideBtn = find.descendant(
+      of: find.byType(StylePanel),
+      matching: find.byTooltip('Hide on card (stays in contact exports)'),
+    );
+    await tester.ensureVisible(hideBtn);
+    await tester.tap(hideBtn);
     await tester.pumpAndSettle();
 
     final hidden = editor(tester).design.find('name')!;
@@ -154,7 +162,7 @@ void main() {
     );
 
     // Previews omit it too.
-    await tester.tap(find.text('3D'));
+    await tester.tap(find.text('Preview'));
     await tester.pumpAndSettle();
     expect(find.text('Mika Ito'), findsNothing);
     expect(find.text('Art Director'), findsWidgets);
@@ -173,34 +181,27 @@ void main() {
   ) async {
     await pumpStudio(tester, MemoryCardStore());
     await selectLayer(tester, 'role');
-    await tester.ensureVisible(find.text('Hide on card'));
-    await tester.tap(find.text('Hide on card'));
+    final hideBtn = find.descendant(
+      of: find.byType(StylePanel),
+      matching: find.byTooltip('Hide on card (stays in contact exports)'),
+    );
+    await tester.ensureVisible(hideBtn);
+    await tester.tap(hideBtn);
     await tester.pumpAndSettle();
     expect(editor(tester).design.find('role')!.hidden, isTrue);
 
     // No selection: the panel shows All layers with a Show action.
-    await tester.tap(find.byTooltip('Show on card'));
+    final show = find.byTooltip('Show on card');
+    await tester.ensureVisible(show);
+    await tester.pumpAndSettle();
+    await tester.tap(show);
     await tester.pumpAndSettle();
     expect(editor(tester).design.find('role')!.hidden, isFalse);
     expect(editor(tester).design.find('role')!.text, 'Art Director');
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('cancel restores hidden fields', (tester) async {
-    await pumpStudio(tester, MemoryCardStore());
-    await selectLayer(tester, 'email');
-    await tester.ensureVisible(find.text('Hide on card'));
-    await tester.tap(find.text('Hide on card'));
-    await tester.pumpAndSettle();
-    expect(editor(tester).design.find('email')!.hidden, isTrue);
-
-    await tester.tap(find.text('Cancel'));
-    await tester.pumpAndSettle();
-    expect(editor(tester).design.find('email')!.hidden, isFalse);
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('hidden persists after Apply and stays in contact export', (
+  testWidgets('hidden persists after Save and stays in contact export', (
     tester,
   ) async {
     final copied = <String>[];
@@ -220,8 +221,12 @@ void main() {
     final store = MemoryCardStore();
     await pumpStudio(tester, store);
     await selectLayer(tester, 'email');
-    await tester.ensureVisible(find.text('Hide on card'));
-    await tester.tap(find.text('Hide on card'));
+    final hideBtn = find.descendant(
+      of: find.byType(StylePanel),
+      matching: find.byTooltip('Hide on card (stays in contact exports)'),
+    );
+    await tester.ensureVisible(hideBtn);
+    await tester.tap(hideBtn);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Save'));
     await tester.pumpAndSettle();
@@ -252,6 +257,68 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(copied.single, contains('mika@example.com'));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('required fields delete, undo/redo, and save across reopen', (
+    tester,
+  ) async {
+    setViewport(tester, const Size(1280, 860));
+    final store = MemoryCardStore();
+    await pumpStudio(tester, store);
+    final originalRole = editor(tester).design.find('role')!;
+
+    for (final id in ['name', 'role', 'email', 'serial']) {
+      await selectLayer(tester, id);
+      await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+      await tester.pumpAndSettle();
+      expect(editor(tester).selectedId, isNull);
+    }
+    expect(editor(tester).design.find('name'), isNull);
+    expect(editor(tester).design.find('role'), isNull);
+    expect(editor(tester).design.find('email'), isNull);
+    expect(editor(tester).design.find('serial'), isNull);
+
+    await tester.tap(find.byTooltip('Undo'));
+    await tester.pumpAndSettle();
+    expect(editor(tester).design.find('serial'), isNotNull);
+    await tester.tap(find.byTooltip('Redo'));
+    await tester.pumpAndSettle();
+    expect(editor(tester).design.find('serial'), isNull);
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+
+    await pumpStudio(tester, store);
+    await tester.tap(find.byTooltip('Cards'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(ValueKey('saved-card-${store.records.keys.single}')),
+    );
+    await tester.pumpAndSettle();
+    expect(editor(tester).design.find('name'), isNull);
+    expect(editor(tester).design.find('role'), isNull);
+    expect(editor(tester).design.find('email'), isNull);
+    expect(editor(tester).design.layers, hasLength(1));
+
+    // Explicit hide/show still preserves contact data and position.
+    editor(
+      tester,
+    ).onChanged(editor(tester).design.add(originalRole.copyWith(hidden: true)));
+    await tester.pump();
+    final reopenedRole = editor(tester).design.find('role')!;
+    expect(reopenedRole.hidden, isTrue);
+    editor(tester).onChanged(
+      editor(tester).design.replace(reopenedRole.copyWith(hidden: false)),
+    );
+    await tester.pump();
+    final restoredRole = editor(tester).design.find('role')!;
+    expect(restoredRole.x, originalRole.x);
+    expect(restoredRole.y, originalRole.y);
+    expect(restoredRole.fontFamily, originalRole.fontFamily);
+    expect(restoredRole.text, 'Art Director');
+    await tester.tap(find.byTooltip('Undo'));
+    await tester.pumpAndSettle();
+    expect(editor(tester).design.find('role')!.hidden, isTrue);
     expect(tester.takeException(), isNull);
   });
 }

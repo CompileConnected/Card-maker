@@ -116,6 +116,18 @@ void main() {
     );
   });
 
+  test('includes TEL and omits EMAIL when email is blank', () {
+    final card = BusinessCard(
+      id: 'id-phone',
+      name: 'Ada Lovelace',
+      role: 'Analyst',
+      phone: '+1 (555) 010-9999',
+    );
+    final vcard = encodeVCard(card);
+    expect(vcard, contains('TEL;TYPE=CELL,VOICE:+1 (555) 010-9999\r\n'));
+    expect(vcard, isNot(contains('EMAIL;')));
+  });
+
   test('dispatches each export format', () {
     final card = decodeBusinessCard(_readFixture('business_card_v1.json'));
 

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:card_core/card_core.dart';
@@ -141,6 +142,45 @@ void main() {
     );
   });
 
+  test('v4 optionally stores strictly validated UTC creation metadata', () {
+    final created = DateTime.utc(2026, 12, 30, 4, 5, 6);
+    final saved = DateTime.utc(2026, 12, 30, 4, 6, 7);
+    final snapshot = DesignSnapshot(
+      design: design,
+      images: {'portrait-01': bytes},
+      createdAt: created,
+      savedAt: saved,
+    );
+    final json = jsonDecode(snapshot.encode()) as Map<String, dynamic>;
+    expect(json['version'], 4);
+    expect(json['createdAtUtc'], created.toIso8601String());
+    final decoded = DesignSnapshot.decode(snapshot.encode());
+    expect(decoded.createdAt, created);
+    expect(decoded.savedAt, saved);
+    expect(decoded.withProjectName('Renamed').createdAt, created);
+    expect(
+      DesignSnapshot.decode(
+        decoded.encodeForManagement(savedAt: decoded.savedAt),
+      ).createdAt,
+      created,
+    );
+
+    for (final invalid in <Object?>[42, 'not-a-date', '2026-12-30T04:05:06']) {
+      final payload = Map<String, dynamic>.from(json)
+        ..['createdAtUtc'] = invalid;
+      expect(
+        () => DesignSnapshot.decode(jsonEncode(payload)),
+        throwsA(
+          isA<FormatException>().having(
+            (error) => error.message,
+            'message',
+            contains('createdAtUtc'),
+          ),
+        ),
+      );
+    }
+  });
+
   test('v4 rejects invalid projectName with field-specific errors', () {
     final valid = jsonDecode(
       DesignSnapshot(design: design, images: {'portrait-01': bytes}).encode(),
@@ -172,39 +212,120 @@ void main() {
     );
   });
 
-  test('v1 through v3 use saved contact name and preserve legacy fields', () {
-    for (final version in [1, 2, 3]) {
-      final payload = jsonDecode(
+  test('v4 round trips colors, UTC save time and both QR modes', () {
+    final timestamp = DateTime.parse('2026-12-28T20:42:01.123Z');
+    for (final mode in QrContentMode.values) {
+      final qrDesign = design
+          .withColor(CardSide.front, 0xff123456)
+          .withColor(CardSide.back, 0xffabcdef)
+          .addOn(
+            CardSide.back,
+            CardLayer(
+              id: 'qr',
+              kind: LayerKind.qr,
+              x: 10,
+              y: 20,
+              width: 80,
+              height: 80,
+              qrMode: mode,
+              qrText: mode == QrContentMode.text
+                  ? 'https://example.test/a?b=c&d=é'
+                  : '',
+            ),
+          );
+      final snapshot = DesignSnapshot.decode(
         DesignSnapshot(
-          design: design,
+          design: qrDesign,
           images: {'portrait-01': bytes},
-          projectName: 'Ignored for legacy version',
-          savedAt: DateTime.utc(2026, 12, 28),
-        ).encode(),
-      ) as Map<String, dynamic>;
-      payload['version'] = version;
-      payload.remove('projectName');
-      if (version == 1) {
-        payload.remove('widthMm');
-        payload.remove('heightMm');
-      }
-
-      final decoded = DesignSnapshot.decode(jsonEncode(payload));
-      expect(decoded.projectName, decoded.design.contact.name);
-      expect(decoded.design.contactId, design.contactId);
-      expect(decoded.design.layers.length, design.layers.length);
-      expect(decoded.design.layers.first.text, design.layers.first.text);
-      expect(decoded.images['portrait-01'], orderedEquals(bytes));
-      if (version >= 2) {
-        expect(decoded.design.dimensions, design.dimensions);
-        expect(decoded.design.backLayers, design.backLayers);
-      }
-      if (version == 3) {
-        expect(decoded.design.frontColor, design.frontColor);
-        expect(decoded.design.backColor, design.backColor);
-        expect(decoded.savedAt, DateTime.utc(2026, 12, 28));
-      }
+        ).encode(savedAt: timestamp),
+      );
+      expect(snapshot.design.frontColor, 0xff123456);
+      expect(snapshot.design.backColor, 0xffabcdef);
+      expect(snapshot.savedAt, timestamp);
+      expect(
+        snapshot.design.qrPayloadForId('qr'),
+        contains(
+          mode == QrContentMode.text ? 'https://example.test' : 'BEGIN:VCARD',
+        ),
+      );
+      final json = jsonDecode(snapshot.encode()) as Map<String, dynamic>;
+      expect(designSnapshotVersion, 4);
+      expect(json['version'], 4);
+      expect(json['frontColor'], '#123456');
+      expect(json['backColor'], '#ABCDEF');
+      expect(json['savedAtUtc'], timestamp.toIso8601String());
     }
+  });
+
+  test('oversized contact QR snapshot decodes for repair', () {
+    final qrDesign = design.addOn(
+      CardSide.back,
+      const CardLayer(
+        id: 'qr',
+        kind: LayerKind.qr,
+        x: 10,
+        y: 20,
+        width: 80,
+        height: 80,
+        qrMode: QrContentMode.contact,
+      ),
+    );
+    final json = jsonDecode(
+      DesignSnapshot(design: qrDesign, images: {'portrait-01': bytes}).encode(),
+    ) as Map<String, dynamic>;
+    final layers = json['layers'] as List;
+    (layers.singleWhere((layer) => (layer as Map)['kind'] == 'role')
+            as Map)['text'] =
+        'R' * 2400;
+
+    final snapshot = DesignSnapshot.decode(jsonEncode(json));
+    final issues = snapshot.design.validateQrPayloads();
+    expect(issues, hasLength(1));
+    expect(issues.single.side, CardSide.back);
+    expect(issues.single.layerId, 'qr');
+    expect(issues.single.payloadBytes, greaterThan(maxQrPayloadBytes));
+    expect(() => snapshot.encode(), throwsArgumentError);
+  });
+
+  test('management encoding preserves an already-decoded oversized QR', () {
+    final qrDesign = design.addOn(
+      CardSide.back,
+      const CardLayer(
+        id: 'qr',
+        kind: LayerKind.qr,
+        x: 10,
+        y: 20,
+        width: 80,
+        height: 80,
+        qrMode: QrContentMode.contact,
+      ),
+    );
+    final json = jsonDecode(
+      DesignSnapshot(design: qrDesign, images: {'portrait-01': bytes}).encode(),
+    ) as Map<String, dynamic>;
+    final layers = json['layers'] as List;
+    (layers.singleWhere((layer) => (layer as Map)['kind'] == 'role')
+            as Map)['text'] =
+        'R' * 2400;
+    final source = DesignSnapshot.decode(jsonEncode(json));
+    final renamed = source.withProjectName('Renamed oversized');
+    expect(() => renamed.encode(), throwsArgumentError);
+
+    final persisted = DesignSnapshot.decode(
+      renamed.encodeForManagement(savedAt: source.savedAt),
+    );
+    expect(persisted.projectName, 'Renamed oversized');
+    expect(persisted.design.contactId, source.design.contactId);
+    expect(persisted.design.validateQrPayloads(), hasLength(1));
+
+    final copy = source.duplicate(
+      contactId: 'new-contact-id',
+      projectName: 'Copy of Oversized contact',
+    );
+    final persistedCopy = DesignSnapshot.decode(copy.encodeForManagement());
+    expect(persistedCopy.projectName, 'Copy of Oversized contact');
+    expect(persistedCopy.design.contactId, 'new-contact-id');
+    expect(persistedCopy.design.validateQrPayloads(), hasLength(1));
   });
 
   test('projectName stays out of contact, vCard and QR payloads', () {
@@ -289,43 +410,10 @@ void main() {
       expect(
         encoded.containsKey('backLayers'),
         isFalse,
-      ); // Empty back stays omitted for legacy shape.
+      ); // Empty back stays omitted.
       final decoded = DesignSnapshot.decode(jsonEncode(encoded));
       expect(decoded.design.dimensions, dimensions);
     }
-  });
-
-  test(
-    'v1 opens at US business dimensions and accepts legacy layer bounds',
-    () {
-      final payload = jsonDecode(
-        DesignSnapshot(design: design, images: {'portrait-01': bytes}).encode(),
-      ) as Map<String, dynamic>;
-      payload['version'] = 1;
-      payload.remove('widthMm');
-      payload.remove('heightMm');
-      final decoded = DesignSnapshot.decode(jsonEncode(payload));
-      expect(decoded.design.dimensions, CardDimensions.usBusiness);
-      payload['version'] = 1.0;
-      expect(
-        DesignSnapshot.decode(jsonEncode(payload)).design.dimensions,
-        CardDimensions.usBusiness,
-      );
-    },
-  );
-
-  test('v1 keeps its one unit geometry minimum', () {
-    final payload = jsonDecode(
-      DesignSnapshot(design: design, images: {'portrait-01': bytes}).encode(),
-    ) as Map<String, dynamic>;
-    payload['version'] = 1;
-    payload.remove('widthMm');
-    payload.remove('heightMm');
-    (payload['layers'] as List).first['width'] = .5;
-    expect(
-      () => DesignSnapshot.decode(jsonEncode(payload)),
-      throwsFormatException,
-    );
   });
 
   test('v2 round trips resized positive sub-unit image extents', () {
@@ -354,7 +442,56 @@ void main() {
     expect(restored.width / restored.height, closeTo(1 / 5, 1e-12));
   });
 
-  test('v2 rejects zero and negative layer extents', () {
+  test('v4 round trips text alignment frames beyond the face edges', () {
+    const rightAligned = CardLayer(
+      id: 'right-aligned-edge',
+      kind: LayerKind.text,
+      x: -120,
+      y: 438,
+      width: 300,
+      height: 80,
+      text: 'Your text',
+      align: LayerAlign.right,
+    );
+    const leftAligned = CardLayer(
+      id: 'left-aligned-edge',
+      kind: LayerKind.text,
+      x: 790,
+      y: -18,
+      width: 300,
+      height: 80,
+      text: 'Your text',
+    );
+    const rotatedLeftAligned = CardLayer(
+      id: 'rotated-left-aligned-edge',
+      kind: LayerKind.text,
+      x: 70,
+      y: 535,
+      width: 700,
+      height: 50,
+      text: 'Your text',
+      rotation: math.pi / 2,
+    );
+    final snapshot = DesignSnapshot(
+      design: design.add(rightAligned).add(leftAligned).add(rotatedLeftAligned),
+      images: {'portrait-01': bytes},
+    );
+
+    final restored = DesignSnapshot.decode(snapshot.encode()).design;
+
+    expect(restored.find('right-aligned-edge')!.x, -120);
+    expect(restored.find('right-aligned-edge')!.y, 438);
+    expect(restored.find('left-aligned-edge')!.x, 790);
+    expect(restored.find('left-aligned-edge')!.y, -18);
+    expect(restored.find('rotated-left-aligned-edge')!.x, 70);
+    expect(restored.find('rotated-left-aligned-edge')!.y, 535);
+    expect(
+      restored.find('rotated-left-aligned-edge')!.rotation,
+      closeTo(math.pi / 2, 1e-12),
+    );
+  });
+
+  test('rejects zero and negative layer extents', () {
     final valid = jsonDecode(
       DesignSnapshot(design: design, images: {'portrait-01': bytes}).encode(),
     ) as Map<String, dynamic>;
@@ -390,7 +527,7 @@ void main() {
         throwsFormatException,
       );
     }
-    for (final version in <Object?>[0, 5, '2', 1.5]) {
+    for (final version in <Object?>[0, 1, 2, 3, 5, '4', 1.5]) {
       final invalid = Map<String, dynamic>.from(valid)..['version'] = version;
       expect(
         () => DesignSnapshot.decode(jsonEncode(invalid)),
@@ -486,58 +623,55 @@ void main() {
     expect(snapshot.images.containsKey('history-only'), isFalse);
   });
 
-  test(
-    'rejects missing, empty, oversized, orphan and non-image references',
-    () {
-      final imageDesign = CardDesign([
-        design.layers[0],
-        design.layers[1],
-        design.layers[2],
-        design.layers[3],
-      ], contactId: design.contactId);
-      expect(
-        () => DesignSnapshot(design: imageDesign, images: {}),
-        throwsArgumentError,
-      );
-      expect(
-        () => DesignSnapshot(
-          design: imageDesign,
-          images: {'portrait-01': Uint8List(0)},
-        ),
-        throwsArgumentError,
-      );
-      expect(
-        () => DesignSnapshot(
-          design: imageDesign,
-          images: {'portrait-01': Uint8List(8 * 1024 * 1024 + 1)},
-        ),
-        throwsArgumentError,
-      );
-      expect(
-        () => DesignSnapshot(
-          design: imageDesign,
-          images: {
-            'portrait-01': Uint8List.fromList([1]),
-            'orphan': Uint8List.fromList([2]),
-          },
-        ),
-        returnsNormally,
-      );
-      final badLayerDesign = CardDesign([
-        design.layers[0].copyWith(imageId: 'portrait-01'),
-        ...design.layers.skip(1),
-      ], contactId: design.contactId);
-      expect(
-        () => DesignSnapshot(
-          design: badLayerDesign,
-          images: {
-            'portrait-01': Uint8List.fromList([1]),
-          },
-        ),
-        throwsArgumentError,
-      );
-    },
-  );
+  test('rejects missing, empty, oversized, and non-image references; ignores orphan', () {
+    final imageDesign = CardDesign([
+      design.layers[0],
+      design.layers[1],
+      design.layers[2],
+      design.layers[3],
+    ], contactId: design.contactId);
+    expect(
+      () => DesignSnapshot(design: imageDesign, images: {}),
+      throwsArgumentError,
+    );
+    expect(
+      () => DesignSnapshot(
+        design: imageDesign,
+        images: {'portrait-01': Uint8List(0)},
+      ),
+      throwsArgumentError,
+    );
+    expect(
+      () => DesignSnapshot(
+        design: imageDesign,
+        images: {'portrait-01': Uint8List(8 * 1024 * 1024 + 1)},
+      ),
+      throwsArgumentError,
+    );
+    expect(
+      () => DesignSnapshot(
+        design: imageDesign,
+        images: {
+          'portrait-01': Uint8List.fromList([1]),
+          'orphan': Uint8List.fromList([2]),
+        },
+      ),
+      returnsNormally,
+    );
+    final badLayerDesign = CardDesign([
+      design.layers[0].copyWith(imageId: 'portrait-01'),
+      ...design.layers.skip(1),
+    ], contactId: design.contactId);
+    expect(
+      () => DesignSnapshot(
+        design: badLayerDesign,
+        images: {
+          'portrait-01': Uint8List.fromList([1]),
+        },
+      ),
+      throwsArgumentError,
+    );
+  });
 
   test('rejects malformed JSON, unsupported versions and malformed fields', () {
     expect(() => DesignSnapshot.decode('{'), throwsFormatException);
@@ -558,6 +692,33 @@ void main() {
       (json) => (json['layers'] as List)[0]['fontFamily'] = 3,
       (json) => (json['layers'] as List)[3]['imageId'] = null,
       (json) => json['images'] = {'portrait-01': 'not@base64'},
+      (json) => json['frontColor'] = 'red',
+      (json) => json['backColor'] = '#12345g',
+      (json) => json['savedAtUtc'] = 'not a timestamp',
+      (json) => json['backLayers'] = [
+        {
+          'id': 'qr',
+          'kind': 'qr',
+          'x': 10,
+          'y': 20,
+          'width': 80,
+          'height': 80,
+          'qrMode': 'later',
+          'qrText': 'https://example.test',
+        },
+      ],
+      (json) => json['backLayers'] = [
+        {
+          'id': 'qr',
+          'kind': 'qr',
+          'x': 10,
+          'y': 20,
+          'width': 79,
+          'height': 79,
+          'qrMode': 'text',
+          'qrText': 'https://example.test',
+        },
+      ],
       (json) => json['images'] = {
         'orphan': base64Encode([1]),
       },
@@ -670,20 +831,6 @@ void main() {
     );
   });
 
-  test('v1 ignores a backLayers field and returns an empty back', () {
-    final payload = jsonDecode(
-      DesignSnapshot(design: design, images: {'portrait-01': bytes}).encode(),
-    ) as Map<String, dynamic>;
-    payload['version'] = 1;
-    payload.remove('widthMm');
-    payload.remove('heightMm');
-    payload['backLayers'] = 'ignored';
-    expect(
-      DesignSnapshot.decode(jsonEncode(payload)).design.backLayers,
-      isEmpty,
-    );
-  });
-
   test('hidden required layer round trips and keeps its contact value', () {
     final hiddenDesign = design.replace(
       design.layers.first.copyWith(hidden: true),
@@ -727,17 +874,10 @@ void main() {
     );
 
     layers[0]['hidden'] = true;
-    layers[5]['hidden'] = true; // caption is optional text.
-    expect(
-      () => DesignSnapshot.decode(jsonEncode(payload)),
-      throwsA(
-        isA<FormatException>().having(
-          (e) => e.message,
-          'message',
-          contains('hidden'),
-        ),
-      ),
-    );
+    layers[5]['hidden'] = true; // optional layers may also be hidden.
+    final decoded = DesignSnapshot.decode(jsonEncode(payload));
+    expect(decoded.design.layers[0].hidden, isTrue);
+    expect(decoded.design.layers[5].hidden, isTrue);
   });
 
   test('suggested duplicate project names normalize the source name', () {
@@ -870,55 +1010,97 @@ void main() {
     expect(editedDuplicate.projectName, 'Edited name');
     expect(source.design.layers.first.text, design.layers.first.text);
     expect(source.projectName, 'Original project');
-  });
 
-  test('duplicate rejects a blank project name', () {
-    final snapshot = DesignSnapshot(
-      design: design,
-      images: {'portrait-01': bytes},
-    );
     expect(
-      () => snapshot.duplicate(contactId: 'copy', projectName: ' \t\n '),
+      () => source.duplicate(contactId: 'copy', projectName: ' \t\n '),
       throwsFormatException,
     );
-  });
 
-  test('duplicated snapshot round trips all v4 fields', () {
-    final source = DesignSnapshot(
-      design: design.copyWith(
-        backLayers: const [
-          CardLayer(
-            id: 'back-caption',
-            kind: LayerKind.text,
-            x: 10,
-            y: 10,
-            width: 100,
-            height: 30,
-            text: 'Back face',
-          ),
-        ],
-        edition: CardEdition.foil,
-        dimensions: CardDimensions(88, 55),
-        frontColor: 0xff224466,
-        backColor: 0xff6688aa,
-      ),
-      images: {'portrait-01': bytes},
-      projectName: 'Source',
-    );
-    final duplicate = source.duplicate(
-      contactId: 'copy-0003',
-      projectName: 'Copy of Source',
-      savedAt: DateTime(2026, 12, 30, 9),
-    );
-    final decoded = DesignSnapshot.decode(duplicate.encode());
-
-    expect(decoded.projectName, duplicate.projectName);
-    expect(decoded.savedAt, DateTime(2026, 12, 30, 9).toUtc());
-    expect(decoded.design, duplicate.design);
-    expect(decoded.images['portrait-01'], orderedEquals(bytes));
+    final encodedDuplicate = duplicate.encode();
+    final decodedDuplicate = DesignSnapshot.decode(encodedDuplicate);
+    expect(decodedDuplicate.projectName, duplicate.projectName);
+    expect(decodedDuplicate.savedAt, duplicate.savedAt);
+    expect(decodedDuplicate.design, duplicate.design);
     expect(
-      (jsonDecode(duplicate.encode()) as Map<String, dynamic>)['version'],
+      decodedDuplicate.images['portrait-01'],
+      orderedEquals([4, 8, 15, 16, 23, 42]),
+    );
+    expect(
+      (jsonDecode(encodedDuplicate) as Map<String, dynamic>)['version'],
       4,
     );
+  });
+
+  test('round-trips background images and zoomed overflowing image layers', () {
+    final bgBytes = Uint8List.fromList([137, 80, 78, 71, 1, 2, 3]);
+    final fgBytes = Uint8List.fromList([255, 216, 255, 4, 5, 6]);
+    final base = CardDesign.sample()
+        .withBackgroundImage(CardSide.front, 'bg-front')
+        .withBackgroundImage(CardSide.back, 'bg-back')
+        .addOn(
+          CardSide.front,
+          const CardLayer(
+            id: 'zoomed-photo',
+            kind: LayerKind.image,
+            x: -240,
+            y: -120,
+            width: 1400,
+            height: 900,
+            imageId: 'fg-photo',
+          ),
+        );
+    final snapshot = DesignSnapshot(
+      design: base,
+      images: {'bg-front': bgBytes, 'bg-back': bgBytes, 'fg-photo': fgBytes},
+      projectName: 'Backdrop Card',
+    );
+    final decoded = DesignSnapshot.decode(snapshot.encode());
+    expect(decoded.design.backgroundImageIdFor(CardSide.front), 'bg-front');
+    expect(decoded.design.backgroundImageIdFor(CardSide.back), 'bg-back');
+    final photo = decoded.design.find('zoomed-photo')!;
+    expect(photo.x, -240);
+    expect(photo.y, -120);
+    expect(photo.width, 1400);
+    expect(photo.height, 900);
+    expect(
+      decoded.images.keys,
+      containsAll(['bg-front', 'bg-back', 'fg-photo']),
+    );
+  });
+
+  test('round-trips contactPhone and blank email in snapshot v4', () {
+    final base = CardDesign.fromTemplate(
+      CardTemplate.blank,
+      contactId: 'phone-only',
+    );
+    final updated = base
+        .copyWith(contactPhone: '+62 812-3456-7890')
+        .withLayers(
+          CardSide.front,
+          base.layers.map((layer) {
+            if (layer.kind == LayerKind.name) {
+              return layer.copyWith(text: 'Budi Santoso');
+            }
+            if (layer.kind == LayerKind.role) {
+              return layer.copyWith(text: 'Engineer');
+            }
+            if (layer.kind == LayerKind.email) {
+              return layer.copyWith(text: '');
+            }
+            return layer;
+          }),
+        );
+    final encoded = DesignSnapshot(
+      design: updated,
+      images: const {},
+      projectName: 'Phone Card',
+    ).encode();
+    final decoded = DesignSnapshot.decode(encoded);
+    expect(decoded.design.contactPhone, '+62 812-3456-7890');
+    expect(decoded.design.contact.phone, '+62 812-3456-7890');
+    expect(decoded.design.contact.email, isEmpty);
+    final vcard = encodeVCard(decoded.design.contact);
+    expect(vcard, contains('TEL;TYPE=CELL,VOICE:+62 812-3456-7890'));
+    expect(vcard, isNot(contains('EMAIL;')));
   });
 }

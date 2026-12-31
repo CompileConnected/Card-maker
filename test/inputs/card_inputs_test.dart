@@ -50,9 +50,9 @@ void main() {
         );
         await tester.tap(find.text('Choose font'));
         await tester.pumpAndSettle();
-        expect(find.text('Current font'), findsOneWidget);
-        expect(find.text('Used on this card'), findsOneWidget);
-        expect(find.text('Available fonts'), findsOneWidget);
+        expect(find.text('CURRENT FONT'), findsOneWidget);
+        expect(find.text('USED ON THIS CARD'), findsOneWidget);
+        expect(find.text('AVAILABLE FONTS'), findsOneWidget);
         expect(find.text('Lato'), findsOneWidget);
         expect(find.text('Montserrat'), findsWidgets);
 
@@ -60,8 +60,8 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Lato'), findsOneWidget);
         expect(find.text('Montserrat'), findsOneWidget);
-        expect(find.text('Current font'), findsOneWidget);
-        expect(find.text('Used on this card'), findsOneWidget);
+        expect(find.text('CURRENT FONT'), findsOneWidget);
+        expect(find.text('USED ON THIS CARD'), findsOneWidget);
 
         await tester.enterText(find.byType(TextField), 'no-such-family');
         await tester.pumpAndSettle();
@@ -112,7 +112,7 @@ void main() {
       );
       await tester.tap(find.text('Choose font'));
       await tester.pumpAndSettle();
-      expect(find.text('Current font'), findsOneWidget);
+      expect(find.text('CURRENT FONT'), findsOneWidget);
       expect(find.text('Roboto'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
@@ -230,11 +230,31 @@ void main() {
       expect(resized.height, 2);
     });
 
-    test('rejects a file over 8 MiB before decoding', () async {
-      final file = File('${directory.path}/large.png');
-      await file.writeAsBytes(Uint8List(_maxImageBytesForTest));
-      _select(file.path);
-      await expectLater(pickCardImage(), throwsFormatException);
+    test(
+      'throws OversizedCardImageException for valid PNG over 8 MiB',
+      () async {
+        final validPng = await _pngBytes();
+        final padded = Uint8List(_maxImageBytesForTest)..setAll(0, validPng);
+        final file = File('${directory.path}/large.png');
+        await file.writeAsBytes(padded);
+        _select(file.path);
+        await expectLater(
+          pickCardImage(),
+          throwsA(
+            isA<OversizedCardImageException>().having(
+              (e) => e.bytes.length,
+              'bytes.length',
+              _maxImageBytesForTest,
+            ),
+          ),
+        );
+      },
+    );
+
+    test('formatImageSize formats KB (1 KB minimum) and MB cleanly', () {
+      expect(formatImageSize(512), '1 KB');
+      expect(formatImageSize(2048), '2 KB');
+      expect(formatImageSize(13 * 1024 * 1024), '13.0 MB');
     });
 
     test(

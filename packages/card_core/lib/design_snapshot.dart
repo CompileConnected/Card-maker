@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'card_core.dart' show BusinessCard;
 import 'design.dart';
 
 const designSnapshotVersion = 4;
@@ -26,15 +27,18 @@ const _maxEncodedImageLength = ((maxCardImageBytes + 2) ~/ 3) * 4;
 class DesignSnapshot {
   final CardDesign design;
   final Map<String, Uint8List> images;
+  final DateTime? createdAt;
   final DateTime? savedAt;
   final String projectName;
 
   DesignSnapshot({
     required this.design,
     required Map<String, Uint8List> images,
+    DateTime? createdAt,
     DateTime? savedAt,
     String? projectName,
-  }) : savedAt = savedAt?.toUtc(),
+  }) : createdAt = createdAt?.toUtc(),
+       savedAt = savedAt?.toUtc(),
        projectName = normalizeProjectName(projectName ?? design.contact.name),
        images = _copyReferencedImages(design, images) {
     _validateDesign(design);
@@ -43,6 +47,7 @@ class DesignSnapshot {
   DesignSnapshot._decoded({
     required this.design,
     required Map<String, Uint8List> images,
+    required this.createdAt,
     required this.savedAt,
     required this.projectName,
   }) : images = Map.unmodifiable(images) {
@@ -57,6 +62,7 @@ class DesignSnapshot {
   DesignSnapshot duplicate({
     required String contactId,
     required String projectName,
+    DateTime? createdAt,
     DateTime? savedAt,
   }) {
     final duplicatedDesign = design.copyWith(contactId: contactId);
@@ -66,20 +72,22 @@ class DesignSnapshot {
         for (final entry in images.entries)
           entry.key: Uint8List.fromList(entry.value).asUnmodifiableView(),
       },
+      createdAt: createdAt?.toUtc(),
       savedAt: savedAt?.toUtc(),
       projectName: normalizeProjectName(projectName),
     );
   }
 
-  /// Returns a metadata-only copy while retaining decoded legacy content.
+  /// Returns a metadata-only copy while retaining decoded content.
   DesignSnapshot withProjectName(String value) => DesignSnapshot._decoded(
     design: design,
     images: images,
+    createdAt: createdAt,
     savedAt: savedAt,
     projectName: normalizeProjectName(value),
   );
 
-  /// Decodes a v1, v2, v3 or v4 snapshot or throws [FormatException].
+  /// Decodes a v4 snapshot or throws [FormatException].
   static DesignSnapshot decode(String source) {
     final Object? decoded = jsonDecode(source);
     if (decoded is! Map<String, dynamic>) {
@@ -88,13 +96,11 @@ class DesignSnapshot {
     final version = decoded['version'];
     if (version is! num ||
         version % 1 != 0 ||
-        (version != 1 && version != 2 && version != 3 && version != 4)) {
-      throw const FormatException('version must be 1, 2, 3 or 4.');
+        version != designSnapshotVersion) {
+      throw const FormatException('version must be $designSnapshotVersion.');
     }
-    final projectName = version == 4 ? _decodeProjectName(decoded) : null;
-    final dimensions = version == 1
-        ? CardDimensions.usBusiness
-        : _decodeDimensions(decoded);
+    final projectName = _decodeProjectName(decoded);
+    final dimensions = _decodeDimensions(decoded);
     final contactId = _string(decoded, 'contactId');
     final edition = decoded.containsKey('edition')
         ? _decodeEdition(decoded['edition'])
@@ -111,13 +117,11 @@ class DesignSnapshot {
           index,
           dimensions.logicalWidth,
           dimensions.logicalHeight,
-          version == 1,
-          version3: version >= 3,
         ),
       );
     }
     final backLayers = <CardLayer>[];
-    if (version >= 2 && decoded.containsKey('backLayers')) {
+    if (decoded.containsKey('backLayers')) {
       final rawBackLayers = decoded['backLayers'];
       if (rawBackLayers is! List) {
         throw const FormatException('backLayers must be an array.');
@@ -129,8 +133,6 @@ class DesignSnapshot {
             index,
             dimensions.logicalWidth,
             dimensions.logicalHeight,
-            false,
-            version3: version >= 3,
             field: 'backLayers',
           ),
         );
@@ -141,17 +143,25 @@ class DesignSnapshot {
         layers,
         backLayers: backLayers,
         contactId: contactId,
+        contactPhone: _optionalString(decoded, 'contactPhone') ?? '',
         edition: edition,
         dimensions: dimensions,
-        frontColor: version >= 3
-            ? _decodeColor(decoded, 'frontColor')
-            : defaultCardColor,
-        backColor: version >= 3
-            ? _decodeColor(decoded, 'backColor')
-            : defaultCardColor,
+        frontColor: _decodeColor(decoded, 'frontColor'),
+        backColor: _decodeColor(decoded, 'backColor'),
+        frontBackgroundImageId: _optionalString(
+          decoded,
+          'frontBackgroundImageId',
+        ),
+        backBackgroundImageId: _optionalString(
+          decoded,
+          'backBackgroundImageId',
+        ),
       ),
     );
-    final savedAt = version >= 3 ? _decodeSavedAt(decoded['savedAtUtc']) : null;
+    final savedAt = _decodeSavedAt(decoded['savedAtUtc']);
+    final createdAt = decoded.containsKey('createdAtUtc')
+        ? _decodeSavedAt(decoded['createdAtUtc'], field: 'createdAtUtc')
+        : null;
     final rawImages = decoded['images'];
     if (rawImages is! Map<String, dynamic>) {
       throw const FormatException('images must be an object.');
@@ -189,31 +199,52 @@ class DesignSnapshot {
       () => DesignSnapshot._decoded(
         design: design,
         images: images,
+        createdAt: createdAt,
         savedAt: savedAt,
-        projectName: projectName ?? design.contact.name,
+        projectName: projectName,
       ),
     );
   }
 
   /// Encodes this snapshot as canonical v4 JSON with strict editor validation.
-  String encode({DateTime? savedAt}) => _encode(savedAt: savedAt);
+  /// The optional metadata is part of v4 and does not change the contact JSON
+  /// v1 contract.
+  String encode({DateTime? createdAt, DateTime? savedAt}) =>
+      _encode(createdAt: createdAt, savedAt: savedAt);
 
   /// Re-persists an existing snapshot during saved-project management only.
   /// Editor saves must use [encode], which rejects oversized QR payloads.
-  String encodeForManagement({DateTime? savedAt}) =>
-      _encode(savedAt: savedAt, allowOversizedContactQr: true);
+  String encodeForManagement({DateTime? createdAt, DateTime? savedAt}) =>
+      _encode(
+        createdAt: createdAt,
+        savedAt: savedAt,
+        allowOversizedContactQr: true,
+      );
 
-  String _encode({DateTime? savedAt, bool allowOversizedContactQr = false}) {
+  String _encode({
+    DateTime? createdAt,
+    DateTime? savedAt,
+    bool allowOversizedContactQr = false,
+  }) {
     _validateDesign(design, allowOversizedContactQr: allowOversizedContactQr);
     return jsonEncode({
       'version': designSnapshotVersion,
       'projectName': normalizeProjectName(projectName),
       'contactId': design.contactId,
+      if (design.contactPhone.isNotEmpty) 'contactPhone': design.contactPhone,
       'edition': _encodeEdition(design.edition),
       'widthMm': design.dimensions.widthMm,
       'heightMm': design.dimensions.heightMm,
       'frontColor': _encodeColor(design.frontColor),
       'backColor': _encodeColor(design.backColor),
+      if (design.frontBackgroundImageId != null)
+        'frontBackgroundImageId': design.frontBackgroundImageId,
+      if (design.backBackgroundImageId != null)
+        'backBackgroundImageId': design.backBackgroundImageId,
+      if ((createdAt ?? this.createdAt) != null)
+        'createdAtUtc': (createdAt ?? this.createdAt)!
+            .toUtc()
+            .toIso8601String(),
       'savedAtUtc': (savedAt ?? this.savedAt)?.toUtc().toIso8601String(),
       'layers': [for (final layer in design.layers) _encodeLayer(layer)],
       if (design.backLayers.isNotEmpty)
@@ -272,25 +303,19 @@ int _decodeColor(Map<String, dynamic> value, String field) {
   return 0xff000000 | int.parse(item.substring(1), radix: 16);
 }
 
-DateTime? _decodeSavedAt(Object? value) {
+DateTime? _decodeSavedAt(Object? value, {String field = 'savedAtUtc'}) {
   if (value == null) return null;
   if (value is! String || !value.endsWith('Z')) {
-    throw const FormatException(
-      'savedAtUtc must be an ISO-8601 UTC string or null.',
-    );
+    throw FormatException('$field must be an ISO-8601 UTC string or null.');
   }
   try {
     final parsed = DateTime.parse(value);
     if (!parsed.isUtc || parsed.toIso8601String() != value) {
-      throw const FormatException(
-        'savedAtUtc must be a valid ISO-8601 UTC string.',
-      );
+      throw FormatException('$field must be a valid ISO-8601 UTC string.');
     }
     return parsed;
   } on FormatException {
-    throw const FormatException(
-      'savedAtUtc must be a valid ISO-8601 UTC string.',
-    );
+    throw FormatException('$field must be a valid ISO-8601 UTC string.');
   }
 }
 
@@ -330,6 +355,14 @@ Map<String, Uint8List> _copyReferencedImages(
 
 Set<String> _imageReferences(CardDesign design) {
   final references = <String>{};
+  for (final bgId in [
+    design.frontBackgroundImageId,
+    design.backBackgroundImageId,
+  ]) {
+    if (bgId != null && bgId.trim().isNotEmpty) {
+      references.add(bgId);
+    }
+  }
   for (final layer in [...design.layers, ...design.backLayers]) {
     final id = layer.imageId;
     if (layer.kind != LayerKind.image) {
@@ -358,7 +391,34 @@ void _validateDesign(
   CardDesign design, {
   bool allowOversizedContactQr = false,
 }) {
-  design.contact;
+  // Enforce at most one layer of each contact kind on the front.
+  for (final kind in const [LayerKind.name, LayerKind.role, LayerKind.email]) {
+    final matches = design.layers.where((layer) => layer.kind == kind);
+    if (matches.length > 1) {
+      throw FormatException(
+        'Design must contain at most one ${kind.name} layer.',
+      );
+    }
+  }
+  final email = design.layers
+      .where((layer) => layer.kind == LayerKind.email)
+      .firstOrNull
+      ?.text;
+  if ((email != null && email.trim().isNotEmpty) ||
+      design.contactPhone.isNotEmpty) {
+    BusinessCard(
+      id: design.contactId,
+      name: 'Valid',
+      role: 'Valid',
+      email: email ?? '',
+      phone: design.contactPhone,
+    );
+  }
+  final hasContactQr = [...design.layers, ...design.backLayers].any(
+    (layer) =>
+        layer.kind == LayerKind.qr && layer.qrMode == QrContentMode.contact,
+  );
+  if (hasContactQr) design.contact;
   for (final (side, faceLayers) in <(CardSide, List<CardLayer>)>[
     (CardSide.front, design.layers),
     (CardSide.back, design.backLayers),
@@ -400,9 +460,7 @@ CardLayer _decodeLayer(
   Object? value,
   int index,
   double cardWidth,
-  double cardHeight,
-  bool legacyV1, {
-  bool version3 = false,
+  double cardHeight, {
   String field = 'layers',
 }) {
   final path = '$field[$index]';
@@ -416,6 +474,7 @@ CardLayer _decodeLayer(
     'kind',
     path,
   );
+  final textLayer = kind.hasTextContent;
   final align = _enumValue(
     LayerAlign.values,
     _string(value, 'align', path: path),
@@ -429,24 +488,35 @@ CardLayer _decodeLayer(
   final fontSize = _number(value, 'fontSize', path);
   final opacity = _number(value, 'opacity', path);
   final rotation = _number(value, 'rotation', path);
+  final allowOverflow = textLayer || kind == LayerKind.image;
+  final anchorBounds = allowOverflow
+      ? CardLayerAnchorBounds.forGeometry(
+          kind: kind,
+          width: width,
+          height: height,
+          rotation: rotation,
+          cardWidth: cardWidth,
+          cardHeight: cardHeight,
+        )
+      : CardLayerAnchorBounds(
+          minX: 0,
+          maxX: cardWidth - width,
+          minY: 0,
+          maxY: cardHeight - height,
+        );
   final color = value['color'];
   if (color is! int) {
     throw FormatException('$path.color must be a 32-bit unsigned integer.');
   }
   final bold = value['bold'];
   if (bold is! bool) throw FormatException('$path.bold must be a boolean.');
+  final italic = value['italic'] ?? false;
+  if (italic is! bool) {
+    throw FormatException('$path.italic must be a boolean.');
+  }
   final hidden = value['hidden'] ?? false;
   if (hidden is! bool) {
     throw FormatException('$path.hidden must be a boolean.');
-  }
-  final isRequired =
-      kind == LayerKind.name ||
-      kind == LayerKind.role ||
-      kind == LayerKind.email;
-  if (hidden && !isRequired) {
-    throw FormatException(
-      '$path.hidden is only allowed on required contact layers.',
-    );
   }
   final text = _string(value, 'text', path: path);
   final fontFamily = value['fontFamily'];
@@ -457,33 +527,34 @@ CardLayer _decodeLayer(
   if (imageId != null && imageId is! String) {
     throw FormatException('$path.imageId must be a string or null.');
   }
-  if ((legacyV1 ? width < 1 : width <= 0) ||
-      width > cardWidth ||
-      (legacyV1 ? height < 1 : height <= 0) ||
-      height > cardHeight ||
-      x < 0 ||
-      y < 0 ||
-      x > cardWidth - width ||
-      y > cardHeight - height) {
+  final maxWidth = kind == LayerKind.image
+      ? cardWidth * maxImageOverflowScale
+      : cardWidth;
+  final maxHeight = kind == LayerKind.image
+      ? cardHeight * maxImageOverflowScale
+      : cardHeight;
+  if (width <= 0 ||
+      width > maxWidth ||
+      height <= 0 ||
+      height > maxHeight ||
+      !anchorBounds.contains(x, y)) {
     throw FormatException('$path geometry is outside the card bounds.');
   }
   if (opacity < 0 || opacity > 1) {
     throw FormatException('$path.opacity must be between 0 and 1.');
   }
-  final qrMode = version3 && kind == LayerKind.qr
+  final qrMode = kind == LayerKind.qr
       ? _decodeQrMode(value, path)
       : QrContentMode.text;
-  final qrText =
-      version3 && kind == LayerKind.qr && qrMode == QrContentMode.text
+  final qrText = kind == LayerKind.qr && qrMode == QrContentMode.text
       ? _string(value, 'qrText', path: path)
       : '';
-  if (version3 &&
-      kind == LayerKind.qr &&
+  if (kind == LayerKind.qr &&
       qrMode == QrContentMode.contact &&
       value.containsKey('qrText')) {
     throw FormatException('$path.qrText is not allowed in contact mode.');
   }
-  if (version3 && kind == LayerKind.qr && width != height) {
+  if (kind == LayerKind.qr && width != height) {
     throw FormatException('$path QR layer must be square.');
   }
   return CardLayer(
@@ -497,6 +568,7 @@ CardLayer _decodeLayer(
     fontSize: fontSize,
     fontFamily: fontFamily as String?,
     bold: bold,
+    italic: italic,
     imageId: imageId as String?,
     color: color,
     opacity: opacity,
@@ -517,6 +589,13 @@ QrContentMode _decodeQrMode(Map<String, dynamic> value, String path) {
   };
 }
 
+String? _optionalString(Map<String, dynamic> value, String field) {
+  final raw = value[field];
+  if (raw == null) return null;
+  if (raw is! String) throw FormatException('$field must be a string or null.');
+  return raw.trim().isEmpty ? null : raw;
+}
+
 Map<String, Object?> _encodeLayer(CardLayer layer) => {
   'id': layer.id,
   'kind': layer.kind.name,
@@ -528,6 +607,7 @@ Map<String, Object?> _encodeLayer(CardLayer layer) => {
   'fontSize': layer.fontSize,
   'fontFamily': layer.fontFamily,
   'bold': layer.bold,
+  if (layer.italic) 'italic': true,
   'imageId': layer.imageId,
   'color': layer.color,
   'opacity': layer.opacity,

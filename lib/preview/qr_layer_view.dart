@@ -1,4 +1,6 @@
 import 'dart:convert';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:card_core/design.dart';
 import 'package:material_ui/material_ui.dart';
@@ -11,6 +13,31 @@ class QrLayerView extends StatelessWidget {
 
   final String payload;
   static final Map<String, QrImage> _cache = <String, QrImage>{};
+
+  /// Renders [payload] as a crisp square PNG with opaque white backing and a
+  /// 4-module quiet zone suitable for sharing or printing.
+  static Future<Uint8List> renderQrPngBytes(
+    String payload, {
+    int size = 1024,
+  }) async {
+    final qrImage = _encode(payload);
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    _QrPainter(qrImage).paint(canvas, Size(size.toDouble(), size.toDouble()));
+    final picture = recorder.endRecording();
+    ui.Image? raster;
+    try {
+      raster = await picture.toImage(size, size);
+      final data = await raster.toByteData(format: ui.ImageByteFormat.png);
+      if (data == null) {
+        throw StateError('Could not encode QR PNG image.');
+      }
+      return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+    } finally {
+      raster?.dispose();
+      picture.dispose();
+    }
+  }
 
   static QrImage _encode(String payload) => _cache.putIfAbsent(payload, () {
     if (payload.trim().isEmpty) {

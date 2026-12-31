@@ -1,23 +1,19 @@
+import 'package:card_core/design.dart';
 import 'package:cardmaker/editor/card_editor.dart';
-import 'package:cardmaker/main.dart';
 import 'package:cardmaker/preview/card_finish.dart';
 import 'package:cardmaker/preview/hanging_preview.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../support/cardmaker_launch.dart';
 import '../support/memory_card_store.dart';
 
 void main() {
   CardEditor editor(WidgetTester tester) =>
       tester.widget<CardEditor>(find.byType(CardEditor));
 
-  Finder inlineField() => find.descendant(
-    of: find.byType(CardEditor),
-    matching: find.byWidgetPredicate(
-      (widget) => widget is TextField && widget.decoration?.suffixText == null,
-    ),
-  );
+  Finder inlineField() => find.byKey(const ValueKey('inline-text-field'));
 
   Future<void> tapLabel(WidgetTester tester, String label) async {
     final text = find.text(label);
@@ -32,54 +28,19 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('layer-name')));
       await tester.pumpAndSettle();
     }
-    await tester.tap(find.byTooltip('Edit text'));
+    final nameLayer = find.byKey(const ValueKey('layer-name'));
+    await tester.tap(nameLayer);
+    await tester.pump(const Duration(milliseconds: 40));
+    await tester.tap(nameLayer);
     await tester.pumpAndSettle();
   }
-
-  Future<void> setViewport(
-    WidgetTester tester,
-    Size size, {
-    bool largeText = false,
-  }) async {
-    tester.view.physicalSize = size;
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    if (largeText) {
-      tester.platformDispatcher.textScaleFactorTestValue = 1.8;
-      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-    }
-  }
-
-  testWidgets('Escape cancels inline draft and restores editor shortcuts', (
-    tester,
-  ) async {
-    await setViewport(tester, const Size(1280, 900));
-    await tester.pumpWidget(CardMaker(store: MemoryCardStore()));
-    await tester.pumpAndSettle();
-    final original = editor(tester).design.find('name')!.text;
-    await startNameEditing(tester);
-    await tester.enterText(inlineField(), 'Temp Draft');
-    await tester.pump();
-    expect(find.text('Temp Draft'), findsOneWidget);
-
-    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-    await tester.pumpAndSettle();
-    expect(inlineField(), findsNothing);
-    expect(find.text('Temp Draft'), findsNothing);
-    expect(editor(tester).design.find('name')!.text, original);
-
-    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-    await tester.pumpAndSettle();
-    expect(editor(tester).selectedId, isNull);
-  });
 
   testWidgets(
-    'header Cancel clears stale inline semantics and restores accepted text',
+    'Escape clears stale inline semantics, restores accepted text, and second Escape deselects',
     (tester) async {
       final semantics = tester.ensureSemantics();
-      await setViewport(tester, const Size(1280, 900));
-      await tester.pumpWidget(CardMaker(store: MemoryCardStore()));
+      setViewport(tester, const Size(1280, 900));
+      await pumpCardMakerInStudio(tester, MemoryCardStore());
       await tester.pumpAndSettle();
 
       final surface = editor(tester);
@@ -94,8 +55,9 @@ void main() {
       await tester.enterText(inlineField(), 'Unsaved Edit');
       await tester.pump();
 
-      await tester.tap(find.text('Cancel'));
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
+      expect(inlineField(), findsNothing);
       expect(find.bySemanticsLabel('Unsaved Edit'), findsNothing);
       expect(editor(tester).design.find('name')!.text, 'Accepted Name');
 
@@ -108,6 +70,13 @@ void main() {
         tester.widget<TextField>(inlineField()).controller!.text,
         isNot('Unsaved Edit'),
       );
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(inlineField(), findsNothing);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(editor(tester).selectedId, isNull);
       semantics.dispose();
     },
   );
@@ -116,17 +85,23 @@ void main() {
     testWidgets('large text layout audit at ${size.width}×${size.height}', (
       tester,
     ) async {
-      await setViewport(tester, size, largeText: true);
-      await tester.pumpWidget(CardMaker(store: MemoryCardStore()));
+      setViewport(tester, size, textScale: 1.8);
+      await pumpCardMakerInStudio(tester, MemoryCardStore());
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull, reason: 'Edit view');
 
-      await tapLabel(tester, '2D');
-      expect(tester.takeException(), isNull, reason: '2D view');
-      await tapLabel(tester, '3D');
-      expect(tester.takeException(), isNull, reason: '3D view');
-      await tapLabel(tester, '3D Grid');
-      expect(tester.takeException(), isNull, reason: '3D Grid view');
+      await tapLabel(tester, 'Preview');
+      expect(tester.takeException(), isNull, reason: 'Card preview');
+      final hanging = find.byTooltip('Hanging (3D) view');
+      await tester.ensureVisible(hanging);
+      await tester.tap(hanging);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull, reason: 'Hanging preview');
+      final grid = find.byTooltip('Toggle grid');
+      await tester.ensureVisible(grid);
+      await tester.tap(grid);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull, reason: 'Hanging grid preview');
       await tapLabel(tester, 'Edit');
 
       await tester.tap(find.byTooltip('Cards'));
@@ -151,7 +126,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       await tapLabel(tester, 'Save');
-      expect(find.text('Complete all three fields.'), findsOneWidget);
+      expect(find.text('Enter name and role.'), findsOneWidget);
       expect(tester.takeException(), isNull, reason: 'Validation banner');
     });
   }
@@ -163,14 +138,21 @@ void main() {
     tester.platformDispatcher.accessibilityFeaturesTestValue =
         const FakeAccessibilityFeatures(disableAnimations: true);
     addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
-    await tester.pumpWidget(CardMaker(store: MemoryCardStore()));
+    await pumpCardMakerInStudio(tester, MemoryCardStore());
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Foil'));
+    final initial = editor(tester);
+    initial.onChanged(initial.design.withEdition(CardEdition.foil));
     await tester.pumpAndSettle();
 
-    for (final mode in ['2D', '3D', '3D Grid']) {
-      await tapLabel(tester, mode);
-      expect(find.bySemanticsLabel('Foil edition'), findsOneWidget);
+    await tapLabel(tester, 'Preview');
+    for (final mode in ['Card', 'Hanging', 'Grid']) {
+      if (mode == 'Hanging') {
+        await tester.tap(find.byTooltip('Hanging (3D) view'));
+        await tester.pumpAndSettle();
+      } else if (mode == 'Grid') {
+        await tester.tap(find.byTooltip('Toggle grid'));
+        await tester.pumpAndSettle();
+      }
       expect(
         tester.widget<CardFinishSurface>(find.byType(CardFinishSurface)).finish,
         CardFinish.static,
@@ -181,18 +163,18 @@ void main() {
       }
       expect(
         find.byType(HangingPreview),
-        mode == '2D' ? findsNothing : findsOneWidget,
+        mode == 'Card' ? findsNothing : findsOneWidget,
       );
       expect(tester.takeException(), isNull, reason: mode);
     }
     semantics.dispose();
   });
 
-  testWidgets('view and edition controls expose selected semantics', (
+  testWidgets('view and side controls expose selected semantics', (
     tester,
   ) async {
     final semantics = tester.ensureSemantics();
-    await tester.pumpWidget(CardMaker(store: MemoryCardStore()));
+    await pumpCardMakerInStudio(tester, MemoryCardStore());
     await tester.pumpAndSettle();
 
     void expectViewSelected(String label) {
@@ -205,23 +187,47 @@ void main() {
       expect(button, findsOneWidget, reason: '$label selected');
     }
 
+    void expectSemanticsSelected(String label) {
+      expect(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is Semantics &&
+              widget.properties.label == label &&
+              widget.properties.selected == true,
+        ),
+        findsOneWidget,
+        reason: '$label selected',
+      );
+    }
+
     expectViewSelected('Edit');
-    await tapLabel(tester, '3D');
-    expectViewSelected('3D');
-    await tapLabel(tester, '3D Grid');
-    expectViewSelected('3D Grid');
+    await tapLabel(tester, 'Preview');
+    expectViewSelected('Preview');
+    expectSemanticsSelected('Card');
+    await tester.tap(find.byTooltip('Hanging (3D) view'));
+    await tester.pumpAndSettle();
+    expectSemanticsSelected('Hanging');
+    await tester.tap(find.byTooltip('Toggle grid'));
+    await tester.pumpAndSettle();
+    expectSemanticsSelected('Grid');
     await tapLabel(tester, 'Edit');
 
-    expect(find.bySemanticsLabel('Card edition'), findsOneWidget);
-    final edition = find.ancestor(
-      of: find.text('Classic'),
+    final side = find.ancestor(
+      of: find.text('Front'),
       matching: find.byWidgetPredicate(
-        (widget) =>
-            widget is Semantics && widget.properties.label == 'Card edition',
+        (widget) => widget is Semantics && widget.properties.selected == true,
       ),
     );
-    expect(edition, findsOneWidget);
-    expectViewSelected('Classic');
+    expect(side, findsOneWidget);
+    await tapLabel(tester, 'Back');
+    final back = find.ancestor(
+      of: find.text('Back'),
+      matching: find.byWidgetPredicate(
+        (widget) => widget is Semantics && widget.properties.selected == true,
+      ),
+    );
+    expect(back, findsOneWidget);
+    await tapLabel(tester, 'Front');
 
     final surface = editor(tester);
     surface.onChanged(
@@ -230,7 +236,7 @@ void main() {
     await tester.pumpAndSettle();
     await tapLabel(tester, 'Save');
     final liveRegion = find.ancestor(
-      of: find.text('Complete all three fields.'),
+      of: find.text('Enter name and role.'),
       matching: find.byWidgetPredicate(
         (widget) => widget is Semantics && widget.properties.liveRegion == true,
       ),

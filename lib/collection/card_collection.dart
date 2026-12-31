@@ -2,8 +2,8 @@ import 'dart:async';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
 import 'package:material_ui/material_ui.dart' show ResizeImage;
-import 'package:signals_flutter/signals_flutter.dart';
 
 import 'package:card_core/design.dart';
 import 'package:card_core/design_snapshot.dart';
@@ -35,6 +35,7 @@ class SavedCardEntry {
     required this.key,
     required this.projectName,
     required this.orientation,
+    this.createdAt,
     required this.savedAt,
     this.design,
     this.images = const {},
@@ -45,6 +46,7 @@ class SavedCardEntry {
   final String projectName;
   String get name => projectName;
   final CardOrientation orientation;
+  final DateTime? createdAt;
   final DateTime? savedAt;
   final CardDesign? design;
   final Map<String, Uint8List> images;
@@ -57,12 +59,15 @@ class CardCollection {
     this._store, {
     Future<({ResizeImage provider, double aspect})> Function(Uint8List)?
     decodeImage,
-  }) : _decodeImage = decodeImage ?? decodeCardImage;
+    DateTime Function()? clock,
+  }) : _decodeImage = decodeImage ?? decodeCardImage,
+       _clock = clock ?? DateTime.now;
 
   final CardStore _store;
   final Future<({ResizeImage provider, double aspect})> Function(Uint8List)
   _decodeImage;
-  final _view = signal<CollectionView>((
+  final DateTime Function() _clock;
+  final _view = ValueNotifier<CollectionView>((
     phase: CollectionPhase.listing,
     cards: const {},
     key: null,
@@ -73,7 +78,10 @@ class CardCollection {
   bool _disposed = false;
   Future<void> _mutationTail = Future<void>.value();
 
-  ReadonlySignal<CollectionView> get view => _view;
+  ValueListenable<CollectionView> get view => _view;
+
+  /// Returns the decoded snapshot stored at [key], or `null` if unavailable.
+  DesignSnapshot? snapshotFor(String key) => _snapshots[key];
 
   /// Saved records, with dated records first and stable ordering within groups.
   List<SavedCardEntry> get savedCards {
@@ -85,6 +93,7 @@ class CardCollection {
           orientation:
               entry.value?.design.dimensions.orientation ??
               CardOrientation.square,
+          createdAt: entry.value?.createdAt,
           savedAt: entry.value?.savedAt,
           design: entry.value?.design,
           images: entry.value?.images ?? const {},
@@ -195,7 +204,7 @@ class CardCollection {
         16,
         (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
       ).join();
-    } while (_snapshots.containsKey(key) || key == _view.peek().key);
+    } while (_snapshots.containsKey(key) || key == _view.value.key);
     open(key);
   }
 
@@ -210,12 +219,12 @@ class CardCollection {
     String key;
     do {
       key = _freshId();
-    } while (_snapshots.containsKey(key) || key == _view.peek().key);
+    } while (_snapshots.containsKey(key) || key == _view.value.key);
     String contactId;
     do {
       contactId = _freshId();
     } while (contactId == key ||
-        _view.peek().card?.design.contactId == contactId ||
+        _view.value.card?.design.contactId == contactId ||
         _snapshots.values.any(
           (snapshot) => snapshot?.design.contactId == contactId,
         ));
@@ -248,16 +257,24 @@ class CardCollection {
 
   Future<void> save(String key, DesignSnapshot snapshot) =>
       _serialize(() async {
-        final savedAt = snapshot.savedAt ?? DateTime.now().toUtc();
-        await _store.write(snapshot.encode(savedAt: savedAt), key: key);
+        final now = _clock().toUtc();
+        final previous = _snapshots[key];
+        // Keep an unknown creation date null when editing an existing undated record.
+        // or unreadable record gets its first known date only on this write.
+        final createdAt = previous == null ? now : previous.createdAt;
+        await _store.write(
+          snapshot.encode(createdAt: createdAt, savedAt: now),
+          key: key,
+        );
         if (_disposed) return;
         _snapshots[key] = DesignSnapshot(
           design: snapshot.design,
           images: snapshot.images,
-          savedAt: savedAt,
+          createdAt: createdAt,
+          savedAt: now,
           projectName: snapshot.projectName,
         );
-        final current = _view.peek();
+        final current = _view.value;
         _publish(current.phase, key: current.key, card: current.card);
       });
 
@@ -268,12 +285,15 @@ class CardCollection {
     if (source == null) throw StateError('No readable saved card at "$key".');
     final renamed = source.withProjectName(name);
     await _store.write(
-      renamed.encodeForManagement(savedAt: source.savedAt),
+      renamed.encodeForManagement(
+        createdAt: source.createdAt,
+        savedAt: source.savedAt,
+      ),
       key: key,
     );
     if (_disposed) return;
     _snapshots[key] = renamed;
-    final current = _view.peek();
+    final current = _view.value;
     final card = current.key == key && current.card != null
         ? (
             design: current.card!.design,
@@ -298,42 +318,81 @@ class CardCollection {
           newKey = _freshId();
         } while (_snapshots.containsKey(newKey) ||
             newKey == key ||
-            newKey == _view.peek().key);
+            newKey == _view.value.key);
         String contactId;
         do {
           contactId = _freshId();
         } while (contactId == key ||
             contactId == newKey ||
-            _view.peek().card?.design.contactId == contactId ||
+            _view.value.card?.design.contactId == contactId ||
             _snapshots.values.any(
               (snapshot) => snapshot?.design.contactId == contactId,
             ));
         final name = normalizeProjectName(
           projectName ?? suggestedDuplicateProjectName(source.projectName),
         );
+        final now = _clock().toUtc();
         final copy = source.duplicate(
           contactId: contactId,
           projectName: name,
-          savedAt: DateTime.now().toUtc(),
+          createdAt: now,
+          savedAt: now,
         );
         await _store.write(
-          copy.encodeForManagement(savedAt: copy.savedAt),
+          copy.encodeForManagement(
+            createdAt: copy.createdAt,
+            savedAt: copy.savedAt,
+          ),
           key: newKey,
         );
         if (!_disposed) {
           _snapshots[newKey] = copy;
-          final current = _view.peek();
+          final current = _view.value;
           _publish(current.phase, key: current.key, card: current.card);
         }
         return newKey;
       });
+
+  /// Imports a portable [DesignSnapshot] as a fresh saved project with a new
+  /// storage key and contact ID, without modifying existing records.
+  Future<String> importSnapshot(DesignSnapshot source) => _serialize(() async {
+    String newKey;
+    do {
+      newKey = _freshId();
+    } while (_snapshots.containsKey(newKey) || newKey == _view.value.key);
+    String contactId;
+    do {
+      contactId = _freshId();
+    } while (contactId == newKey ||
+        _view.value.card?.design.contactId == contactId ||
+        _snapshots.values.any(
+          (snapshot) => snapshot?.design.contactId == contactId,
+        ));
+    final now = _clock().toUtc();
+    final copy = source.duplicate(
+      contactId: contactId,
+      projectName: source.projectName,
+      createdAt: now,
+      savedAt: now,
+    );
+    await _store.write(
+      copy.encodeForManagement(createdAt: now, savedAt: now),
+      key: newKey,
+    );
+    if (!_disposed) {
+      _snapshots[newKey] = copy;
+      final current = _view.value;
+      _publish(current.phase, key: current.key, card: current.card);
+    }
+    return newKey;
+  });
 
   /// Deletes only [key], clearing the active card when it is selected.
   Future<void> delete(String key) => _serialize(() async {
     await _store.delete(key);
     if (_disposed) return;
     _snapshots.remove(key);
-    final current = _view.peek();
+    final current = _view.value;
     if (current.key == key) {
       ++_request;
       _publish(CollectionPhase.ready);
@@ -360,8 +419,7 @@ class CardCollection {
     final cards = <String, String>{
       for (final entry in _snapshots.entries)
         entry.key: entry.value?.projectName ?? 'Unreadable card',
-      if (key != null && key != legacyCardKey && !_snapshots.containsKey(key))
-        key: 'New card',
+      if (key != null && !_snapshots.containsKey(key)) key: 'New card',
     };
     _view.value = (
       phase: phase,
@@ -373,7 +431,6 @@ class CardCollection {
 
   CardDesign _starter(String key, {String? contactId}) {
     final sample = CardDesign.sample();
-    if (key == legacyCardKey && contactId == null) return sample;
     final design = CardDesign(sample.layers, contactId: contactId ?? key);
     return design
         .replace(design.find('name')!.copyWith(text: 'Your name'))

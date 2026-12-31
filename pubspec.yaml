@@ -11,6 +11,8 @@ dependencies:
     path: packages/card_core
   card_engine:
     path: packages/card_engine
+  card_studio:
+    path: packages/card_studio
   flutter:
     sdk: flutter
   material_ui: ^1.1.0
@@ -20,7 +22,6 @@ dependencies:
   qr: ^4.0.1
   path_provider: ^2.1.7
   web: ^1.1.2
-  signals_flutter: ^7.1.0
 
 dev_dependencies:
   flutter_test:

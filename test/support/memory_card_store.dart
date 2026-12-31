@@ -1,12 +1,16 @@
 import 'package:cardmaker/storage/local_card_store.dart';
 
+const String defaultTestCardKey = '00000000000000000000000000000001';
+
 class MemoryCardStore implements CardStore {
   MemoryCardStore([String? snapshot]) {
-    if (snapshot != null) records[legacyCardKey] = snapshot;
+    if (snapshot != null) records[defaultTestCardKey] = snapshot;
   }
 
   final records = <String, String?>{};
-  String? get snapshot => records[legacyCardKey];
+  String? get snapshot =>
+      records[defaultTestCardKey] ??
+      (records.length == 1 ? records.values.single : null);
   Future<String?> Function()? onRead;
   Future<Map<String, String?>> Function()? onReadAll;
   Future<void> Function(String)? onWrite;
@@ -17,13 +21,13 @@ class MemoryCardStore implements CardStore {
     if (onReadAll case final readAll?) return readAll();
     if (onRead case final read?) {
       final snapshot = await read();
-      return {legacyCardKey: ?snapshot};
+      return {defaultTestCardKey: ?snapshot};
     }
     return Map.of(records);
   }
 
   @override
-  Future<void> write(String snapshot, {String key = legacyCardKey}) async {
+  Future<void> write(String snapshot, {required String key}) async {
     _validateKey(key);
     await onWrite?.call(snapshot);
     records[key] = snapshot;
@@ -41,7 +45,7 @@ class MemoryCardStore implements CardStore {
       throw ArgumentError.value(
         key,
         'key',
-        'Expected current or 32 lowercase hexadecimal characters.',
+        'Expected 32 lowercase hexadecimal characters.',
       );
     }
   }

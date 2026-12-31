@@ -12,6 +12,7 @@ class CardFace extends StatelessWidget {
   final Map<String, ImageProvider> images;
   final Widget? finish;
   final CardSide side;
+  final String? excludedLayerId;
 
   const CardFace({
     super.key,
@@ -19,6 +20,7 @@ class CardFace extends StatelessWidget {
     required this.images,
     this.finish,
     this.side = CardSide.front,
+    this.excludedLayerId,
   });
 
   @override
@@ -36,6 +38,17 @@ class CardFace extends StatelessWidget {
             child: Stack(
               clipBehavior: Clip.hardEdge,
               children: [
+                if (design.backgroundImageIdFor(side) case final bgId?)
+                  if (images[bgId] case final bgProvider?)
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: Image(
+                          image: bgProvider,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                        ),
+                      ),
+                    ),
                 if (finish case final underlay?)
                   Positioned.fill(
                     child: IgnorePointer(
@@ -60,12 +73,16 @@ class CardFace extends StatelessWidget {
                     ),
                   ),
                 for (final layer in design.layersFor(side))
-                  if (!layer.hidden && layer.kind != LayerKind.qr)
+                  if (!layer.hidden &&
+                      layer.id != excludedLayerId &&
+                      layer.kind != LayerKind.qr)
                     _buildLayer(layer),
                 // Codes stay above finish overlays so their modules remain
                 // unobstructed and scannable.
                 for (final layer in design.layersFor(side))
-                  if (!layer.hidden && layer.kind == LayerKind.qr)
+                  if (!layer.hidden &&
+                      layer.id != excludedLayerId &&
+                      layer.kind == LayerKind.qr)
                     _buildLayer(layer),
               ],
             ),
@@ -178,12 +195,14 @@ TextStyle layerTextStyle(CardLayer layer) =>
         fontSize: layer.fontSize,
         fontFamily: 'Studio Sans',
         fontWeight: layer.bold ? FontWeight.w900 : FontWeight.w400,
+        fontStyle: layer.italic ? FontStyle.italic : FontStyle.normal,
         height: 1,
       )
     : GoogleFonts.getFont(
         layer.fontFamily!,
         fontSize: layer.fontSize,
         fontWeight: layer.bold ? FontWeight.w700 : FontWeight.w400,
+        fontStyle: layer.italic ? FontStyle.italic : FontStyle.normal,
         color: Color(layer.color),
         height: 1,
       );

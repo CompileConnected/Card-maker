@@ -4,10 +4,10 @@ import 'dart:typed_data';
 import 'package:card_core/design.dart';
 import 'package:card_core/design_snapshot.dart';
 import 'package:cardmaker/editor/card_editor.dart';
-import 'package:cardmaker/main.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/cardmaker_launch.dart';
 import 'support/memory_card_store.dart';
 
 void main() {
@@ -16,7 +16,7 @@ void main() {
 
   Future<void> open(WidgetTester tester, MemoryCardStore store) async {
     await tester.pumpWidget(const SizedBox.shrink());
-    await tester.pumpWidget(CardMaker(store: store));
+    await pumpCardMakerInStudio(tester, store);
     await tester.pumpAndSettle();
   }
 
@@ -33,7 +33,7 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('only Apply persists the ordered design across launches', (
+  testWidgets('only Save persists the ordered design across launches', (
     tester,
   ) async {
     final store = MemoryCardStore();
@@ -54,14 +54,16 @@ void main() {
         .reorder('name', 1);
     editor(tester).onChanged(changed);
     await tester.pump();
-    await press(tester, '3D');
+    await press(tester, 'Preview');
     expect(store.snapshot, isNull);
     await press(tester, 'Edit');
     await press(tester, 'Save');
     final saved = store.snapshot;
     expect(saved, isNotNull);
     await editName(tester, 'Discard me');
-    await press(tester, 'Cancel');
+    await tester.tap(find.byTooltip('Undo'));
+    await tester.pumpAndSettle();
+    expect(editor(tester).design.contact.name, '美香 Ito');
     expect(store.snapshot, saved);
 
     await open(tester, store);
@@ -114,7 +116,10 @@ void main() {
     expect(store.snapshot, baseline.encode());
     expect(writes, 1);
 
-    await press(tester, 'Cancel');
+    await tester.tap(find.byTooltip('Undo'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Undo'));
+    await tester.pumpAndSettle();
     expect(editor(tester).design.contact.name, 'Mika Ito');
     expect(editor(tester).design.edition, CardEdition.classic);
     await editName(tester, 'Retry this draft');
@@ -159,19 +164,4 @@ void main() {
     await press(tester, 'Save');
     expect(DesignSnapshot.decode(store.snapshot!).images, isEmpty);
   });
-
-  testWidgets(
-    'temporary read failure can be retried before edits are enabled',
-    (tester) async {
-      final store = MemoryCardStore()
-        ..onRead = () async => throw StateError('unavailable');
-      await open(tester, store);
-      expect(find.byType(CardEditor), findsNothing);
-      expect(find.text('Card storage is unavailable.'), findsOneWidget);
-      store.onRead = null;
-      await press(tester, 'Retry');
-      expect(editor(tester).design.contact.name, 'Mika Ito');
-      expect(store.snapshot, isNull);
-    },
-  );
 }

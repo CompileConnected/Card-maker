@@ -5,14 +5,19 @@ import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../card_face.dart';
+import '../theme/studio_theme.dart';
 
 extension LayerGeometry on CardLayer {
   bool get isText => kind != LayerKind.image && kind != LayerKind.emblem;
   Rect get frame => Rect.fromLTWH(x, y, width, height);
 
   Size get textSize {
+    return measureText(text);
+  }
+
+  Size measureText(String value) {
     final painter = TextPainter(
-      text: TextSpan(text: text, style: layerTextStyle(this)),
+      text: TextSpan(text: value, style: layerTextStyle(this)),
       textDirection: TextDirection.ltr,
       maxLines: 1,
     )..layout();
@@ -22,15 +27,57 @@ extension LayerGeometry on CardLayer {
   }
 
   /// Mirror the shared face's scale-down fit without changing the alignment box.
-  Rect get contentBounds {
-    if (!isText || text.isEmpty) return frame;
+  Rect get contentBounds => contentBoundsFor(text);
+
+  Rect contentBoundsFor(String value) {
+    if (!kind.hasTextContent) return frame;
+    final measured = measureText(value);
     final alignment = switch (align) {
       LayerAlign.left => Alignment.centerLeft,
       LayerAlign.center => Alignment.center,
       LayerAlign.right => Alignment.centerRight,
     };
-    final fit = applyBoxFit(BoxFit.scaleDown, textSize, frame.size);
+    final fit = applyBoxFit(BoxFit.scaleDown, measured, frame.size);
     return alignment.inscribe(fit.destination, frame);
+  }
+
+  Offset transformedContentCenter(Rect content) {
+    final angle = kind == LayerKind.qr ? 0.0 : rotation;
+    return frame.center + _rotate(content.center - frame.center, angle);
+  }
+
+  Rect get transformedContentBounds {
+    final bounds = contentBounds;
+    if (!kind.hasTextContent || rotation == 0) return bounds;
+    final center = frame.center;
+    final points = [
+      bounds.topLeft,
+      bounds.topRight,
+      bounds.bottomLeft,
+      bounds.bottomRight,
+    ].map((point) => center + _rotate(point - center, rotation));
+    final xs = points.map((point) => point.dx);
+    final ys = points.map((point) => point.dy);
+    return Rect.fromLTRB(
+      xs.reduce(math.min),
+      ys.reduce(math.min),
+      xs.reduce(math.max),
+      ys.reduce(math.max),
+    );
+  }
+
+  double fitScaleFor(String value) {
+    final measured = measureText(value);
+    if (measured.width <= 0 || measured.height <= 0) return 1;
+    final fitted = applyBoxFit(
+      BoxFit.scaleDown,
+      measured,
+      frame.size,
+    ).destination;
+    return math.min(
+      fitted.width / measured.width,
+      fitted.height / measured.height,
+    );
   }
 }
 
@@ -72,7 +119,7 @@ class LayerSelection extends StatefulWidget {
 }
 
 class _LayerSelectionState extends State<LayerSelection> {
-  static const _accent = Color(0xff6965db);
+  static const _accent = StudioColors.textMuted;
   static const _corners = <Alignment>[
     Alignment.topLeft,
     Alignment.topRight,
@@ -100,9 +147,8 @@ class _LayerSelectionState extends State<LayerSelection> {
 
   Offset _screenCenter(Rect content) {
     final layer = widget.layer;
-    final center = layer.frame.center;
     return widget.origin +
-        (center + _rotate(content.center - center, _rotation)) * widget.scale;
+        layer.transformedContentCenter(content) * widget.scale;
   }
 
   void _preview(CardLayer next) {
@@ -112,20 +158,52 @@ class _LayerSelectionState extends State<LayerSelection> {
 
   void _move(DragUpdateDetails details) {
     final delta = (details.globalPosition - _start) / widget.scale;
-    double snap(double start, double length, double extent) {
-      final middle = (extent - length) / 2;
-      if ((start - middle).abs() < 9) return middle;
-      if (start < 7) return 0;
-      if ((extent - length - start).abs() < 7) return extent - length;
-      return start;
+    final bounds = _initial.transformedContentBounds;
+    double constrain(
+      double requested,
+      double start,
+      double end,
+      double extent, {
+      bool allowOverflow = false,
+    }) {
+      var movement = requested;
+      final middle = (start + end) / 2;
+      final centerMovement = extent / 2 - middle;
+      if ((movement - centerMovement).abs() < 9) {
+        movement = centerMovement;
+      } else if ((start + movement).abs() < 7) {
+        movement = -start;
+      } else if ((extent - end - movement).abs() < 7) {
+        movement = extent - end;
+      }
+      final overlap = allowOverflow
+          ? math.min(minImageVisibleEdge, end - start)
+          : 0.0;
+      final minimum = allowOverflow ? overlap - end : -start;
+      final maximum = allowOverflow ? extent - overlap - start : extent - end;
+      // A rotated footprint can be larger than a short card axis. In that
+      // case no translation fully fits; center it rather than throwing from
+      // clamp(min, max).
+      if (minimum > maximum) return (minimum + maximum) / 2;
+      return movement.clamp(minimum, maximum).toDouble();
     }
 
-    _preview(
-      _initial.copyWith(
-        x: snap(_initial.x + delta.dx, _initial.width, widget.cardSize.width),
-        y: snap(_initial.y + delta.dy, _initial.height, widget.cardSize.height),
-      ),
+    final isImage = _initial.kind == LayerKind.image;
+    final dx = constrain(
+      delta.dx,
+      bounds.left,
+      bounds.right,
+      widget.cardSize.width,
+      allowOverflow: isImage,
     );
+    final dy = constrain(
+      delta.dy,
+      bounds.top,
+      bounds.bottom,
+      widget.cardSize.height,
+      allowOverflow: isImage,
+    );
+    _preview(_initial.copyWith(x: _initial.x + dx, y: _initial.y + dy));
   }
 
   void _resize(DragUpdateDetails details, Alignment corner) {
@@ -142,10 +220,16 @@ class _LayerSelectionState extends State<LayerSelection> {
         1 +
         (delta.dx * diagonal.dx + delta.dy * diagonal.dy) /
             math.max(1.0, diagonal.distanceSquared);
-    final limit = math.min(
+    final baseLimit = math.min(
       widget.cardSize.width / l.width,
       widget.cardSize.height / l.height,
     );
+    final limit = l.kind == LayerKind.image
+        ? math.min(
+            widget.cardSize.width * maxImageOverflowScale / l.width,
+            widget.cardSize.height * maxImageOverflowScale / l.height,
+          )
+        : baseLimit;
     final minScale = l.isText
         ? 8 / l.fontSize
         : 12 / math.max(l.width, l.height);
@@ -246,52 +330,71 @@ class _LayerSelectionState extends State<LayerSelection> {
     );
     final rotation = _rotation;
     Offset point(Offset p) => center + _rotate(p - center, rotation);
-    return Stack(
-      children: [
-        Positioned.fromRect(
-          rect: rect,
-          child: Transform.rotate(
-            angle: rotation,
-            child: Semantics(
-              key: ValueKey('layer-${layer.id}'),
-              label:
-                  '${layer.kind.name} layer${layer.text.isEmpty ? '' : ': ${layer.text}'}',
-              selected: widget.selected,
-              button: true,
-              onTap: widget.onSelect,
-              child: MouseRegion(
-                cursor: SystemMouseCursors.move,
-                child: Listener(
-                  // Select immediately, without waiting for the double-tap timeout.
-                  onPointerDown: (_) => widget.onSelect(),
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    dragStartBehavior: DragStartBehavior.down,
-                    onDoubleTap: layer.isText ? widget.onEdit : null,
-                    onPanStart: _begin,
-                    onPanUpdate: _move,
-                    onPanEnd: _end,
-                    onPanCancel: widget.onCancel,
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        border: widget.selected
-                            ? Border.all(color: _accent, width: 1.2)
-                            : null,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final insetX = math.min(12.0, constraints.maxWidth / 2);
+        final insetY = math.min(12.0, constraints.maxHeight / 2);
+        Offset visibleHandle(Offset value) => Offset(
+          value.dx.clamp(insetX, constraints.maxWidth - insetX),
+          value.dy.clamp(insetY, constraints.maxHeight - insetY),
+        );
+        return Stack(
+          clipBehavior: Clip.none,
+          children: [
+            Positioned.fromRect(
+              rect: rect,
+              child: Transform.rotate(
+                angle: rotation,
+                child: Semantics(
+                  key: ValueKey('layer-${layer.id}'),
+                  label:
+                      '${layer.kind.name} layer${layer.text.isEmpty ? '' : ': ${layer.text}'}',
+                  selected: widget.selected,
+                  button: true,
+                  onTap: widget.onSelect,
+                  child: MouseRegion(
+                    cursor: SystemMouseCursors.move,
+                    child: Listener(
+                      // Select immediately, without waiting for the double-tap timeout.
+                      onPointerDown: (_) => widget.onSelect(),
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        dragStartBehavior: DragStartBehavior.down,
+                        onDoubleTap: layer.isText ? widget.onEdit : null,
+                        onPanStart: _begin,
+                        onPanUpdate: _move,
+                        onPanEnd: _end,
+                        onPanCancel: widget.onCancel,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            border: widget.selected
+                                ? Border.all(color: _accent, width: 1.2)
+                                : null,
+                          ),
+                        ),
                       ),
                     ),
                   ),
                 ),
               ),
             ),
-          ),
-        ),
-        if (widget.selected) ...[
-          for (final corner in _corners)
-            _handle(point(corner.withinRect(rect)), corner: corner),
-          if (layer.kind != LayerKind.qr)
-            _handle(point(rect.topCenter - const Offset(0, 22))),
-        ],
-      ],
+            if (widget.selected) ...[
+              for (final corner in _corners)
+                _handle(
+                  visibleHandle(
+                    point(corner.withinRect(rect)) -
+                        Offset(corner.x * 12, corner.y * 12),
+                  ),
+                  corner: corner,
+                ),
+              if (layer.kind != LayerKind.qr)
+                _handle(
+                  visibleHandle(point(rect.topCenter - const Offset(0, 22))),
+                ),
+            ],
+          ],
+        );
+      },
     );
   }
 }

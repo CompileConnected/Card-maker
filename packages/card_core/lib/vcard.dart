@@ -31,7 +31,10 @@ String encodeVCard(BusinessCard card) {
     'FN:${_escapeVCardValue(card.name)}',
     'N:${_escapeVCardValue(card.name)};;;;',
     'TITLE:${_escapeVCardValue(card.role)}',
-    'EMAIL;TYPE=INTERNET:${_escapeVCardValue(card.email)}',
+    if (card.phone.isNotEmpty)
+      'TEL;TYPE=CELL,VOICE:${_escapeVCardValue(card.phone)}',
+    if (card.email.isNotEmpty)
+      'EMAIL;TYPE=INTERNET:${_escapeVCardValue(card.email)}',
     'END:VCARD',
   ];
   return '${lines.map(_foldVCardLine).join('\r\n')}\r\n';

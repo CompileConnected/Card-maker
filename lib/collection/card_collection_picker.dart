@@ -6,14 +6,11 @@ import 'package:material_ui/material_ui.dart';
 
 import '../card_face.dart';
 import '../preview/card_finish.dart';
+import '../theme/studio_dialog.dart';
+import '../theme/studio_theme.dart';
 import 'card_collection.dart';
 
-typedef NewProjectResult = ({
-  CardTemplate template,
-  String projectName,
-  CardDimensions dimensions,
-  String colorHex,
-});
+typedef NewProjectResult = ({CardTemplate template});
 
 enum UnsavedChangesChoice { save, discard, stay }
 
@@ -38,24 +35,57 @@ class UnsavedChangesDialog extends StatelessWidget {
   const UnsavedChangesDialog({super.key});
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Unsaved changes'),
-    content: const Text('Save your changes before leaving this project?'),
+  Widget build(BuildContext context) => StudioDialog(
+    title: 'Unsaved changes',
+    width: 380,
+    content: const Text(
+      'Save your changes before leaving this project?',
+      style: TextStyle(fontSize: 13, color: StudioColors.textSecondary),
+    ),
     actions: [
-      TextButton(
+      StudioSecondaryButton(
+        label: 'Stay',
         onPressed: () => Navigator.of(context).pop(UnsavedChangesChoice.stay),
-        child: const Text('Stay'),
       ),
-      TextButton(
+      StudioSecondaryButton(
+        label: 'Discard',
         onPressed: () =>
             Navigator.of(context).pop(UnsavedChangesChoice.discard),
-        child: const Text('Discard'),
       ),
-      FilledButton(
+      StudioPrimaryButton(
+        label: 'Save',
         onPressed: () => Navigator.of(context).pop(UnsavedChangesChoice.save),
-        child: const Text('Save'),
       ),
     ],
+  );
+}
+
+/// Opens the shared collection management dialog without the editor switcher.
+Future<void> showSavedProjectManagementDialog(
+  BuildContext context, {
+  required List<SavedCardEntry> savedCards,
+  required List<SavedCardEntry> Function() savedCardsProvider,
+  Future<void> Function(String key, String projectName)? onRename,
+  Future<String> Function(String key, String projectName)? onDuplicate,
+  Future<void> Function(String key)? onDelete,
+  Future<void> Function(String key)? onExportDesign,
+  Future<String?> Function()? onImportDesign,
+}) async {
+  await showDialog<void>(
+    context: context,
+    builder: (context) => _CardCollectionDialog(
+      savedCards: savedCards,
+      activeKey: null,
+      canSelect: false,
+      canCreate: false,
+      title: 'Manage projects',
+      savedCardsProvider: savedCardsProvider,
+      onRename: onRename,
+      onDuplicate: onDuplicate,
+      onDelete: onDelete,
+      onExportDesign: onExportDesign,
+      onImportDesign: onImportDesign,
+    ),
   );
 }
 
@@ -73,6 +103,8 @@ class CardCollectionButton extends StatefulWidget {
     this.onRename,
     this.onDuplicate,
     this.onDelete,
+    this.onExportDesign,
+    this.onImportDesign,
     this.onPrepareActiveManagement,
   });
 
@@ -81,7 +113,7 @@ class CardCollectionButton extends StatefulWidget {
   final String? activeKey;
   final ValueChanged<String>? onSelected;
 
-  /// Legacy callback, invoked after a template is created.
+  /// Optional callback invoked after a template is created.
   final VoidCallback? onCreate;
   final List<SavedCardEntry>? savedCards;
 
@@ -91,6 +123,8 @@ class CardCollectionButton extends StatefulWidget {
   final Future<void> Function(String key, String projectName)? onRename;
   final Future<String> Function(String key, String projectName)? onDuplicate;
   final Future<void> Function(String key)? onDelete;
+  final Future<void> Function(String key)? onExportDesign;
+  final Future<String?> Function()? onImportDesign;
   final Future<bool> Function(String key)? onPrepareActiveManagement;
 
   @override
@@ -129,6 +163,8 @@ class CardCollectionButtonState extends State<CardCollectionButton> {
         onRename: widget.onRename,
         onDuplicate: widget.onDuplicate,
         onDelete: widget.onDelete,
+        onExportDesign: widget.onExportDesign,
+        onImportDesign: widget.onImportDesign,
         onPrepareActiveManagement: widget.onPrepareActiveManagement,
       ),
     );
@@ -165,27 +201,34 @@ class CardCollectionButtonState extends State<CardCollectionButton> {
         : openPicker;
     return LayoutBuilder(
       builder: (context, constraints) {
-        if (constraints.maxWidth < 128) {
+        if (constraints.maxWidth < 88) {
           return Semantics(
             value: activeTitle,
             child: IconButton.outlined(
               tooltip: 'Cards',
               onPressed: onPressed,
-              icon: const Icon(Icons.style_outlined, size: 20),
+              icon: const Icon(Icons.style_outlined, size: 18),
             ),
           );
         }
+        final showProject = activeTitle != null && constraints.maxWidth >= 176;
         return Tooltip(
           message: 'Cards',
           child: OutlinedButton.icon(
             onPressed: onPressed,
-            icon: const Icon(Icons.style_outlined, size: 18),
+            style: OutlinedButton.styleFrom(
+              minimumSize: const Size(0, 34),
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            icon: const Icon(Icons.credit_card_outlined, size: 16),
             label: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 148),
               child: Text(
-                activeTitle == null ? 'Cards' : 'Cards · $activeTitle',
+                showProject ? 'Cards · $activeTitle' : 'Cards',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 13),
               ),
             ),
           ),
@@ -195,7 +238,8 @@ class CardCollectionButtonState extends State<CardCollectionButton> {
   }
 }
 
-/// Select a starting business card format and setup for a new project.
+/// Selects a starting template for a new project. The template opens directly
+/// in Edit, where its dimensions, colors and project name can be changed.
 class NewProjectDialog extends StatefulWidget {
   const NewProjectDialog({super.key});
 
@@ -204,469 +248,71 @@ class NewProjectDialog extends StatefulWidget {
 }
 
 class _NewProjectDialogState extends State<NewProjectDialog> {
-  static const _presets = <CardFormatPreset, (String, CardDimensions?)>{
-    CardFormatPreset.usBusiness: ('US business', CardDimensions.usBusiness),
-    CardFormatPreset.europeanBusiness: (
-      'European business',
-      CardDimensions.europeanBusiness,
-    ),
-    CardFormatPreset.trading: ('Trading', CardDimensions.trading),
-    CardFormatPreset.square: ('Square', CardDimensions.square),
-    CardFormatPreset.custom: ('Custom', null),
-  };
-  static const _swatches = <String>['#FF571B', '#1E1E1E', '#FFFFFF', '#3066BE'];
-
   CardTemplate? _selected;
-  bool _setupStep = false;
-  final _nameController = TextEditingController(text: defaultProjectName);
-  final _widthController = TextEditingController();
-  final _heightController = TextEditingController();
-  final _colorController = TextEditingController(text: '#FF571B');
-  final Map<CardTemplate, _ProjectSetup> _setupByTemplate = {};
-  late CardDimensions _dimensions = defaultDimensionsFor(
-    CardTemplate.horizontal,
-  );
-  CardFormatPreset _preset = CardFormatPreset.usBusiness;
-  String _colorHex = '#FF571B';
-  String? _nameError;
-  String? _dimensionsError;
-  String? _colorError;
-
-  @override
-  void initState() {
-    super.initState();
-    _syncDimensionFields(_dimensions);
-  }
-
-  @override
-  void dispose() {
-    _nameController.dispose();
-    _widthController.dispose();
-    _heightController.dispose();
-    _colorController.dispose();
-    super.dispose();
-  }
-
-  void _syncDimensionFields(CardDimensions dimensions) {
-    _widthController.text = formatMm(dimensions.widthMm);
-    _heightController.text = formatMm(dimensions.heightMm);
-  }
-
-  void _selectTemplate(CardTemplate template) {
-    setState(() {
-      _selected = template;
-      final setup = _setupByTemplate[template];
-      _dimensions = setup?.dimensions ?? defaultDimensionsFor(template);
-      _preset = _dimensions.preset;
-      _colorHex = setup?.colorHex ?? '#FF571B';
-      _nameController.text = setup?.projectName ?? defaultProjectName;
-      _colorController.text = _colorHex;
-      _syncDimensionFields(_dimensions);
-      _nameError = _dimensionsError = _colorError = null;
-    });
-  }
-
-  void _rememberSetup() {
-    final template = _selected;
-    if (template == null) return;
-    _setupByTemplate[template] = _ProjectSetup(
-      dimensions: _dimensions,
-      colorHex: _colorHex,
-      projectName: _nameController.text,
-    );
-  }
-
-  void _back() {
-    _rememberSetup();
-    setState(() => _setupStep = false);
-  }
-
-  double? _number(String text) {
-    if (!RegExp(r'^\d+(?:\.\d{1,2})?$').hasMatch(text.trim())) return null;
-    return double.tryParse(text.trim());
-  }
-
-  void _editDimensions() {
-    final width = _number(_widthController.text);
-    final height = _number(_heightController.text);
-    String? error = width == null || height == null
-        ? 'Enter valid width and height in millimetres.'
-        : validateCardDimensions(width, height);
-    CardDimensions? next;
-    if (error == null) next = CardDimensions(width!, height!);
-    setState(() {
-      _dimensionsError = error;
-      if (next != null) {
-        _dimensions = next;
-        _preset = next.preset;
-      }
-    });
-  }
-
-  void _choosePreset(CardFormatPreset preset) {
-    final dimensions = _presets[preset]!.$2 ?? _dimensions;
-    setState(() {
-      _preset = preset;
-      _dimensions = dimensions;
-      _dimensionsError = null;
-      _syncDimensionFields(dimensions);
-    });
-  }
-
-  void _chooseOrientation(CardOrientation orientation) {
-    if (_dimensions.orientation == CardOrientation.square) return;
-    final dimensions = _dimensions.withOrientation(orientation);
-    setState(() {
-      _dimensions = dimensions;
-      _preset = dimensions.preset;
-      _dimensionsError = null;
-      _syncDimensionFields(dimensions);
-    });
-  }
-
-  void _editColor(String value) {
-    final normalized = value.trim();
-    final valid = RegExp(r'^#[0-9a-fA-F]{6}$').hasMatch(normalized);
-    setState(() {
-      _colorError = valid ? null : 'Enter a color as #RRGGBB.';
-      if (valid) _colorHex = normalized.toUpperCase();
-    });
-  }
-
-  void _chooseColor(String color) {
-    setState(() {
-      _colorHex = color;
-      _colorController.text = color;
-      _colorError = null;
-    });
-  }
 
   void _create() {
-    if (_selected == null) return;
-    String? projectName;
-    try {
-      projectName = normalizeProjectName(_nameController.text);
-    } on FormatException {
-      // Show the same inline error as other invalid setup fields.
-    }
-    _editDimensions();
-    _editColor(_colorController.text);
-    if (projectName == null ||
-        _dimensionsError != null ||
-        _colorError != null) {
-      setState(() {
-        _nameError = projectName == null ? 'Enter a project name.' : null;
-      });
-      return;
-    }
-    Navigator.of(context).pop((
-      template: _selected!,
-      projectName: projectName,
-      dimensions: _dimensions,
-      colorHex: _colorHex,
-    ));
+    final template = _selected;
+    if (template == null) return;
+    Navigator.of(context).pop((template: template));
   }
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Dialog(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 720, maxHeight: 760),
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text('New Project', style: theme.textTheme.titleLarge),
-              const SizedBox(height: 8),
-              Text(
-                _setupStep ? 'Step 2 · Setup' : 'Step 1 · Template selection',
+    return StudioDialog(
+      title: 'New Project',
+      subtitle: 'Choose a card format to get started.',
+      width: 720,
+      maxHeight: 740,
+      content: LayoutBuilder(
+        builder: (context, constraints) {
+          final wide = constraints.maxWidth >= 560;
+          final templates = <(CardTemplate, String)>[
+            (CardTemplate.horizontal, 'Horizontal Card'),
+            (CardTemplate.vertical, 'Vertical Card'),
+            (CardTemplate.blank, 'Blank Card'),
+          ];
+          final tiles = [
+            for (final (template, title) in templates)
+              _TemplateOption(
+                template: template,
+                title: title,
+                selected: _selected == template,
+                onTap: () => setState(() => _selected = template),
               ),
-              const SizedBox(height: 16),
-              if (_setupStep)
-                _setupContent()
-              else ...[
-                const Text('Choose a card format to get started.'),
-                const SizedBox(height: 16),
-                LayoutBuilder(
-                  builder: (context, constraints) {
-                    final wide = constraints.maxWidth >= 560;
-                    final templates = <(CardTemplate, String)>[
-                      (CardTemplate.horizontal, 'Horizontal Card'),
-                      (CardTemplate.vertical, 'Vertical Card'),
-                      (CardTemplate.blank, 'Blank Card'),
-                    ];
-                    final tiles = [
-                      for (final (template, title) in templates)
-                        _TemplateOption(
-                          template: template,
-                          title: title,
-                          selected: _selected == template,
-                          onTap: () => _selectTemplate(template),
-                        ),
-                    ];
-                    return wide
-                        ? IntrinsicHeight(
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                for (
-                                  var index = 0;
-                                  index < tiles.length;
-                                  index++
-                                ) ...[
-                                  if (index > 0) const SizedBox(width: 10),
-                                  Expanded(child: tiles[index]),
-                                ],
-                              ],
-                            ),
-                          )
-                        : Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              for (
-                                var index = 0;
-                                index < tiles.length;
-                                index++
-                              ) ...[
-                                if (index > 0) const SizedBox(height: 10),
-                                tiles[index],
-                              ],
-                            ],
-                          );
-                  },
-                ),
-              ],
-              const SizedBox(height: 18),
-              Wrap(
-                alignment: WrapAlignment.end,
-                spacing: 8,
-                children: [
-                  TextButton(
-                    onPressed: () => Navigator.of(context).pop(),
-                    child: const Text('Cancel'),
+          ];
+          return wide
+              ? IntrinsicHeight(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (var index = 0; index < tiles.length; index++) ...[
+                        if (index > 0) const SizedBox(width: 10),
+                        Expanded(child: tiles[index]),
+                      ],
+                    ],
                   ),
-                  if (_setupStep)
-                    TextButton(onPressed: _back, child: const Text('Back')),
-                  FilledButton(
-                    onPressed: _selected == null
-                        ? null
-                        : _setupStep
-                        ? _create
-                        : () => setState(() => _setupStep = true),
-                    child: Text(_setupStep ? 'Create' : 'Next'),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
+                )
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (var index = 0; index < tiles.length; index++) ...[
+                      if (index > 0) const SizedBox(height: 10),
+                      tiles[index],
+                    ],
+                  ],
+                );
+        },
       ),
-    );
-  }
-
-  Widget _setupContent() {
-    final design = CardDesign.fromTemplate(
-      _selected!,
-      contactId: 'preview',
-      dimensions: _dimensions,
-      backgroundColor: _colorHex,
-    );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            for (final side in const [CardSide.front, CardSide.back]) ...[
-              if (side == CardSide.back) const SizedBox(width: 12),
-              Flexible(
-                child: _CardFacePreview(design: design, side: side),
-              ),
-            ],
-          ],
+      actions: [
+        StudioSecondaryButton(
+          label: 'Cancel',
+          onPressed: () => Navigator.of(context).pop(),
         ),
-        const SizedBox(height: 16),
-        TextField(
-          controller: _nameController,
-          textInputAction: TextInputAction.done,
-          decoration: InputDecoration(
-            labelText: 'Project name',
-            errorText: _nameError,
-          ),
-          onChanged: (_) {
-            if (_nameError != null) setState(() => _nameError = null);
-          },
-          onSubmitted: (_) => _create(),
-        ),
-        const SizedBox(height: 12),
-        DropdownButtonFormField<CardFormatPreset>(
-          key: ValueKey(('wizard-preset', _preset)),
-          initialValue: _preset,
-          isExpanded: true,
-          decoration: const InputDecoration(labelText: 'Size preset'),
-          items: [
-            for (final entry in _presets.entries)
-              DropdownMenuItem(value: entry.key, child: Text(entry.value.$1)),
-          ],
-          onChanged: (value) {
-            if (value != null) _choosePreset(value);
-          },
-        ),
-        const SizedBox(height: 10),
-        _orientationControl(context),
-        const SizedBox(height: 10),
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                key: const ValueKey('wizard-width'),
-                controller: _widthController,
-                keyboardType: const TextInputType.numberWithOptions(
-                  decimal: true,
-                ),
-                decoration: const InputDecoration(labelText: 'Width (mm)'),
-                onChanged: (_) => _editDimensions(),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: TextField(
-                key: const ValueKey('wizard-height'),
-                controller: _heightController,
-                keyboardType: const TextInputType.numberWithOptions(
-                  decimal: true,
-                ),
-                decoration: const InputDecoration(labelText: 'Height (mm)'),
-                onChanged: (_) => _editDimensions(),
-              ),
-            ),
-          ],
-        ),
-        if (_dimensionsError != null)
-          _inlineError(
-            _dimensionsError!,
-            key: const ValueKey('dimensions-error'),
-          ),
-        const SizedBox(height: 10),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            for (final color in _swatches)
-              Semantics(
-                label: 'Color $color',
-                selected: _colorHex == color,
-                button: true,
-                child: InkWell(
-                  onTap: () => _chooseColor(color),
-                  borderRadius: BorderRadius.circular(20),
-                  child: Container(
-                    key: ValueKey('color-swatch-$color'),
-                    width: 38,
-                    height: 38,
-                    decoration: BoxDecoration(
-                      color: Color(parseCardColor(color)),
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: _colorHex == color ? Colors.blue : Colors.grey,
-                        width: _colorHex == color ? 3 : 1,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        TextField(
-          key: const ValueKey('wizard-color-hex'),
-          controller: _colorController,
-          maxLength: 7,
-          decoration: InputDecoration(
-            labelText: 'Hex color',
-            hintText: '#1E1E1E',
-            errorText: _colorError,
-            counterText: '',
-          ),
-          onChanged: _editColor,
+        StudioPrimaryButton(
+          label: 'Next',
+          onPressed: _selected == null ? null : _create,
         ),
       ],
-    );
-  }
-
-  Widget _inlineError(String message, {Key? key}) => Padding(
-    key: key,
-    padding: const EdgeInsets.only(top: 6),
-    child: Semantics(
-      liveRegion: true,
-      child: Text(
-        message,
-        style: TextStyle(color: Theme.of(context).colorScheme.error),
-      ),
-    ),
-  );
-
-  Widget _orientationControl(BuildContext context) {
-    final orientation = _dimensions.orientation;
-    final enabled =
-        _dimensionsError == null && orientation != CardOrientation.square;
-    final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
-    if (MediaQuery.sizeOf(context).width < 400 * textScale) {
-      return Semantics(
-        label: 'Card orientation',
-        child: Wrap(
-          spacing: 8,
-          children: [
-            for (final value in const [
-              CardOrientation.horizontal,
-              CardOrientation.vertical,
-            ])
-              ChoiceChip(
-                label: Text(
-                  value == CardOrientation.horizontal
-                      ? 'Landscape'
-                      : 'Portrait',
-                ),
-                selected: orientation == value,
-                onSelected: enabled ? (_) => _chooseOrientation(value) : null,
-              ),
-            if (orientation == CardOrientation.square)
-              const ChoiceChip(
-                label: Text('Square'),
-                selected: true,
-                onSelected: null,
-              ),
-          ],
-        ),
-      );
-    }
-    return Semantics(
-      label: 'Card orientation',
-      child: SegmentedButton<CardOrientation>(
-        showSelectedIcon: false,
-        segments: [
-          const ButtonSegment(
-            value: CardOrientation.horizontal,
-            label: Text('Landscape'),
-          ),
-          const ButtonSegment(
-            value: CardOrientation.vertical,
-            label: Text('Portrait'),
-          ),
-          if (orientation == CardOrientation.square)
-            const ButtonSegment(
-              value: CardOrientation.square,
-              label: Text('Square'),
-            ),
-        ],
-        selected: {orientation},
-        onSelectionChanged: enabled
-            ? (values) => _chooseOrientation(values.first)
-            : null,
-      ),
     );
   }
 }
@@ -701,15 +347,15 @@ class _TemplateOption extends StatelessWidget {
           padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
             color: selected
-                ? theme.colorScheme.primary.withValues(alpha: .08)
-                : theme.colorScheme.surface,
+                ? StudioColors.selectedSurface
+                : StudioColors.surface,
             border: Border.all(
               color: selected
-                  ? theme.colorScheme.primary
-                  : theme.colorScheme.outlineVariant,
-              width: selected ? 2 : 1,
+                  ? StudioColors.selectedBorder
+                  : StudioColors.borderStrong,
+              width: selected ? 1.5 : 1,
             ),
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(StudioMetrics.radiusLg),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -722,10 +368,20 @@ class _TemplateOption extends StatelessWidget {
                     child: Text(title, style: theme.textTheme.titleSmall),
                   ),
                   if (selected)
-                    Icon(Icons.check_circle, color: theme.colorScheme.primary),
+                    const Icon(
+                      Icons.check_circle,
+                      size: 18,
+                      color: StudioColors.ink,
+                    ),
                 ],
               ),
-              Text(dimensions.label, style: theme.textTheme.bodySmall),
+              Text(
+                dimensions.label,
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: StudioColors.textMuted,
+                ),
+              ),
             ],
           ),
         ),
@@ -735,14 +391,9 @@ class _TemplateOption extends StatelessWidget {
 }
 
 class _CardFacePreview extends StatelessWidget {
-  const _CardFacePreview({
-    required this.design,
-    this.side = CardSide.front,
-    this.maxWidth = 180,
-  });
+  const _CardFacePreview({required this.design, this.maxWidth = 180});
 
   final CardDesign design;
-  final CardSide side;
   final double maxWidth;
 
   @override
@@ -757,7 +408,11 @@ class _CardFacePreview extends StatelessWidget {
         child: ExcludeSemantics(
           child: FittedBox(
             fit: BoxFit.fill,
-            child: CardFace(design: design, images: const {}, side: side),
+            child: CardFace(
+              design: design,
+              images: const {},
+              side: CardSide.front,
+            ),
           ),
         ),
       ),
@@ -765,19 +420,7 @@ class _CardFacePreview extends StatelessWidget {
   }
 }
 
-class _ProjectSetup {
-  const _ProjectSetup({
-    required this.dimensions,
-    required this.colorHex,
-    required this.projectName,
-  });
-
-  final CardDimensions dimensions;
-  final String colorHex;
-  final String projectName;
-}
-
-enum _ManageAction { rename, duplicate, delete }
+enum _ManageAction { rename, duplicate, exportDesign, delete }
 
 class _CardCollectionDialog extends StatefulWidget {
   const _CardCollectionDialog({
@@ -785,10 +428,13 @@ class _CardCollectionDialog extends StatefulWidget {
     required this.activeKey,
     required this.canSelect,
     required this.canCreate,
+    this.title = 'Saved cards',
     this.savedCardsProvider,
     this.onRename,
     this.onDuplicate,
     this.onDelete,
+    this.onExportDesign,
+    this.onImportDesign,
     this.onPrepareActiveManagement,
   });
 
@@ -796,10 +442,13 @@ class _CardCollectionDialog extends StatefulWidget {
   final String? activeKey;
   final bool canSelect;
   final bool canCreate;
+  final String title;
   final List<SavedCardEntry> Function()? savedCardsProvider;
   final Future<void> Function(String key, String projectName)? onRename;
   final Future<String> Function(String key, String projectName)? onDuplicate;
   final Future<void> Function(String key)? onDelete;
+  final Future<void> Function(String key)? onExportDesign;
+  final Future<String?> Function()? onImportDesign;
   final Future<bool> Function(String key)? onPrepareActiveManagement;
 
   @override
@@ -809,6 +458,8 @@ class _CardCollectionDialog extends StatefulWidget {
 class _CardCollectionDialogState extends State<_CardCollectionDialog> {
   late List<SavedCardEntry> _cards = List.of(widget.savedCards);
   String _query = '';
+  bool _importing = false;
+  String? _importError;
 
   List<SavedCardEntry> get _filtered {
     final query = _query.trim().toLowerCase();
@@ -891,6 +542,8 @@ class _CardCollectionDialogState extends State<_CardCollectionDialog> {
         context: context,
         builder: (context) => _DeleteProjectDialog(
           projectName: card.projectName,
+          createdAt: card.createdAt,
+          updatedAt: card.savedAt,
           thumbnail: _thumbnail(context, card),
           onDelete: () => widget.onDelete!(card.key),
         ),
@@ -903,105 +556,149 @@ class _CardCollectionDialogState extends State<_CardCollectionDialog> {
               : List.of(fresh),
         );
       }
+    } else if (action == _ManageAction.exportDesign &&
+        widget.onExportDesign != null) {
+      await widget.onExportDesign!(card.key);
+    }
+  }
+
+  Future<void> _importDesign() async {
+    if (widget.onImportDesign == null || _importing) return;
+    setState(() {
+      _importing = true;
+      _importError = null;
+    });
+    try {
+      final newKey = await widget.onImportDesign!();
+      if (!mounted) return;
+      if (newKey == null) {
+        setState(() => _importing = false);
+        return;
+      }
+      final fresh = widget.savedCardsProvider?.call();
+      setState(() {
+        _importing = false;
+        if (fresh != null) _cards = List.of(fresh);
+      });
+    } on FormatException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _importing = false;
+        _importError = error.message;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _importing = false;
+        _importError = 'Could not import this design file.';
+      });
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Dialog(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 440, maxHeight: 700),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  const Icon(Icons.style_outlined),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      'Saved cards',
-                      style: theme.textTheme.titleLarge,
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Close',
-                    onPressed: () => Navigator.of(context).pop(),
-                    icon: const Icon(Icons.close),
-                  ),
-                ],
-              ),
-              const Divider(height: 1),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(8, 8, 8, 4),
-                child: TextField(
-                  key: const ValueKey('project-search'),
-                  decoration: InputDecoration(
-                    labelText: 'Search projects',
-                    suffixIcon: _query.trim().isEmpty
-                        ? null
-                        : IconButton(
-                            tooltip: 'Clear search',
-                            icon: const Icon(Icons.clear),
-                            onPressed: () => setState(() => _query = ''),
-                          ),
-                  ),
-                  onChanged: (value) => setState(() => _query = value),
-                ),
-              ),
-              Expanded(
-                child: _cards.isEmpty
-                    ? const Center(
-                        child: Padding(
-                          padding: EdgeInsets.all(16),
-                          child: Text(
-                            'No saved cards yet. Create a project to get started.',
-                            textAlign: TextAlign.center,
-                          ),
-                        ),
-                      )
-                    : _filtered.isEmpty
-                    ? Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text('No projects match "${_query.trim()}"'),
-                            TextButton(
-                              onPressed: () => setState(() => _query = ''),
-                              child: const Text('Clear search'),
-                            ),
-                          ],
-                        ),
-                      )
-                    : ListView.builder(
-                        padding: const EdgeInsets.symmetric(vertical: 8),
-                        itemCount: _filtered.length,
-                        itemBuilder: (context, index) =>
-                            _cardRow(context, _filtered[index]),
-                      ),
-              ),
-              if (widget.canCreate) ...[
-                const Divider(height: 1),
-                Padding(
-                  padding: const EdgeInsets.only(top: 6),
-                  child: TextButton.icon(
-                    onPressed: () =>
-                        Navigator.of(context).pop(const _PickerChoice.create()),
-                    icon: const Icon(Icons.add),
-                    label: const Align(
-                      alignment: Alignment.centerLeft,
-                      child: Text('New Project'),
-                    ),
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
+    return StudioDialog(
+      title: widget.title,
+      leading: const Icon(
+        Icons.style_outlined,
+        size: 18,
+        color: StudioColors.textPrimary,
       ),
+      width: 440,
+      maxHeight: 700,
+      scrollable: false,
+      contentPadding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+      content: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(
+            key: const ValueKey('project-search'),
+            decoration: studioInputDecoration(
+              hintText: 'Search projects',
+              dense: true,
+              prefixIcon: const Icon(
+                Icons.search,
+                size: 18,
+                color: StudioColors.textMuted,
+              ),
+              suffixIcon: _query.trim().isEmpty
+                  ? null
+                  : IconButton(
+                      tooltip: 'Clear search',
+                      icon: const Icon(Icons.clear, size: 16),
+                      onPressed: () => setState(() => _query = ''),
+                    ),
+            ),
+            onChanged: (value) => setState(() => _query = value),
+          ),
+          const SizedBox(height: 8),
+          if (_importError != null) ...[
+            StudioNotice(
+              message: _importError!,
+              tone: StudioNoticeTone.error,
+              liveRegion: true,
+            ),
+            const SizedBox(height: 8),
+          ],
+          Expanded(
+            child: _cards.isEmpty
+                ? const Center(
+                    child: Padding(
+                      padding: EdgeInsets.all(16),
+                      child: Text(
+                        'No saved cards yet. Create a project to get started.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: StudioColors.textMuted,
+                        ),
+                      ),
+                    ),
+                  )
+                : _filtered.isEmpty
+                ? Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          'No projects match "${_query.trim()}"',
+                          style: const TextStyle(
+                            fontSize: 13,
+                            color: StudioColors.textSecondary,
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () => setState(() => _query = ''),
+                          child: const Text('Clear search'),
+                        ),
+                      ],
+                    ),
+                  )
+                : ListView.builder(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    itemCount: _filtered.length,
+                    itemBuilder: (context, index) =>
+                        _cardRow(context, _filtered[index]),
+                  ),
+          ),
+        ],
+      ),
+      actions: [
+        if (widget.onImportDesign != null)
+          StudioSecondaryButton(
+            label: _importing ? 'Importing...' : 'Import',
+            icon: Icons.file_upload_outlined,
+            onPressed: _importing ? null : _importDesign,
+          ),
+        if (widget.canCreate)
+          StudioPrimaryButton(
+            label: 'New Project',
+            icon: Icons.add,
+            onPressed: _importing
+                ? null
+                : () => Navigator.of(context).pop(const _PickerChoice.create()),
+          ),
+      ],
     );
   }
 
@@ -1014,7 +711,7 @@ class _CardCollectionDialogState extends State<_CardCollectionDialog> {
       CardOrientation.square => 'Square',
     };
     final savedLabel = card.savedAt == null
-        ? 'Undated · Legacy save'
+        ? 'Undated'
         : 'Saved ${_formatSavedAt(card.savedAt!)}';
     final unreadable = card.isCorrupt || card.design == null;
     final status = unreadable
@@ -1029,7 +726,14 @@ class _CardCollectionDialogState extends State<_CardCollectionDialog> {
       selected: selected,
       label: semanticsLabel,
       child: Card(
-        color: selected ? const Color(0xffebf0fc) : theme.colorScheme.surface,
+        elevation: 0,
+        color: selected ? StudioColors.selectedSurface : StudioColors.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(StudioMetrics.radiusLg),
+          side: BorderSide(
+            color: selected ? StudioColors.selectedBorder : StudioColors.border,
+          ),
+        ),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: widget.canSelect
@@ -1052,6 +756,7 @@ class _CardCollectionDialogState extends State<_CardCollectionDialog> {
                     ),
                     if (widget.onRename != null ||
                         widget.onDuplicate != null ||
+                        widget.onExportDesign != null ||
                         widget.onDelete != null)
                       PopupMenuButton<_ManageAction>(
                         tooltip: 'Manage ${card.projectName}',
@@ -1070,6 +775,12 @@ class _CardCollectionDialogState extends State<_CardCollectionDialog> {
                               value: _ManageAction.duplicate,
                               enabled: !unreadable,
                               child: const Text('Duplicate'),
+                            ),
+                          if (widget.onExportDesign != null)
+                            PopupMenuItem(
+                              value: _ManageAction.exportDesign,
+                              enabled: !unreadable,
+                              child: const Text('Export design'),
                             ),
                           if (widget.onDelete != null)
                             const PopupMenuItem(
@@ -1240,30 +951,42 @@ class _ProjectNameDialogState extends State<_ProjectNameDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: Text(widget.title),
-    content: TextField(
-      controller: _controller,
-      autofocus: true,
-      decoration: InputDecoration(labelText: 'Project name', errorText: _error),
-      onChanged: (_) {
-        if (_error != null) {
-          setState(() {
-            _error = null;
-            _retryable = false;
-          });
-        }
-      },
-      onSubmitted: (_) => _submit(),
+  Widget build(BuildContext context) => StudioDialog(
+    title: widget.title,
+    width: 380,
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const StudioFieldLabel('Project name'),
+        TextField(
+          controller: _controller,
+          autofocus: true,
+          decoration: studioInputDecoration(
+            hintText: 'Enter project name',
+            errorText: _error,
+          ),
+          onChanged: (_) {
+            if (_error != null) {
+              setState(() {
+                _error = null;
+                _retryable = false;
+              });
+            }
+          },
+          onSubmitted: (_) => _submit(),
+        ),
+      ],
     ),
     actions: [
-      TextButton(
+      StudioSecondaryButton(
+        label: 'Cancel',
         onPressed: _busy ? null : () => Navigator.of(context).pop(false),
-        child: const Text('Cancel'),
       ),
-      FilledButton(
+      StudioPrimaryButton(
+        label: _retryable ? 'Retry' : widget.actionLabel,
+        busy: _busy,
         onPressed: _busy ? null : _submit,
-        child: Text(_retryable ? 'Retry' : widget.actionLabel),
       ),
     ],
   );
@@ -1272,10 +995,14 @@ class _ProjectNameDialogState extends State<_ProjectNameDialog> {
 class _DeleteProjectDialog extends StatefulWidget {
   const _DeleteProjectDialog({
     required this.projectName,
+    required this.createdAt,
+    required this.updatedAt,
     required this.thumbnail,
     required this.onDelete,
   });
   final String projectName;
+  final DateTime? createdAt;
+  final DateTime? updatedAt;
   final Widget thumbnail;
   final Future<void> Function() onDelete;
   @override
@@ -1301,57 +1028,63 @@ class _DeleteProjectDialogState extends State<_DeleteProjectDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => Dialog(
-    child: ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 360, maxHeight: 520),
-      child: SingleChildScrollView(
-        child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                'Delete project?',
-                style: Theme.of(context).textTheme.titleLarge,
-              ),
-              const SizedBox(height: 12),
-              Text('Delete "${widget.projectName}"?'),
-              const SizedBox(height: 12),
-              Center(child: widget.thumbnail),
-              if (_error != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: Text(
-                    _error!,
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
-                    ),
-                  ),
-                ),
-              const SizedBox(height: 12),
-              Wrap(
-                alignment: WrapAlignment.end,
-                spacing: 8,
-                children: [
-                  TextButton(
-                    onPressed: _busy
-                        ? null
-                        : () => Navigator.of(context).pop(false),
-                    child: const Text('Cancel'),
-                  ),
-                  FilledButton(
-                    onPressed: _busy ? null : _delete,
-                    child: Text(_error == null ? 'Delete' : 'Retry'),
-                  ),
-                ],
-              ),
-            ],
+  Widget build(BuildContext context) => StudioDialog(
+    title: 'Delete project?',
+    width: 380,
+    maxHeight: 540,
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          'Delete "${widget.projectName}"?',
+          style: const TextStyle(
+            fontSize: 13.5,
+            fontWeight: FontWeight.w500,
+            color: StudioColors.textPrimary,
           ),
         ),
-      ),
+        const SizedBox(height: 6),
+        Text(
+          'Created: ${_formatDeleteDate(context, widget.createdAt)}',
+          style: const TextStyle(fontSize: 12, color: StudioColors.textMuted),
+        ),
+        Text(
+          'Updated: ${_formatDeleteDate(context, widget.updatedAt)}',
+          style: const TextStyle(fontSize: 12, color: StudioColors.textMuted),
+        ),
+        const SizedBox(height: 14),
+        Center(child: widget.thumbnail),
+        if (_error != null) ...[
+          const SizedBox(height: 12),
+          StudioNotice(
+            message: _error!,
+            tone: StudioNoticeTone.error,
+            liveRegion: true,
+          ),
+        ],
+      ],
     ),
+    actions: [
+      StudioSecondaryButton(
+        label: 'Cancel',
+        onPressed: _busy ? null : () => Navigator.of(context).pop(false),
+      ),
+      StudioPrimaryButton(
+        label: _error == null ? 'Delete' : 'Retry',
+        destructive: true,
+        busy: _busy,
+        onPressed: _busy ? null : _delete,
+      ),
+    ],
   );
+}
+
+String _formatDeleteDate(BuildContext context, DateTime? value) {
+  if (value == null) return 'Unknown';
+  final local = value.toLocal();
+  final localizations = MaterialLocalizations.of(context);
+  return '${localizations.formatMediumDate(local)} ${localizations.formatTimeOfDay(TimeOfDay.fromDateTime(local))}';
 }
 
 SavedCardEntry _withName(SavedCardEntry card, String name) => SavedCardEntry(

@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:math' as math;
 
+import 'package:card_core/design.dart';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -29,7 +31,6 @@ void main() {
       final card = find.byKey(const Key('hanging-card'));
       final cardLayoutSize = tester.getSize(card);
       final cardRect = tester.getRect(card);
-      final resetRect = tester.getRect(find.byTooltip('Reset card swing'));
       expect(
         cardLayoutSize.width / cardLayoutSize.height,
         closeTo(cardSize.width / cardSize.height, 1e-6),
@@ -37,7 +38,7 @@ void main() {
       expect(cardRect.left, greaterThanOrEqualTo(0));
       expect(cardRect.top, greaterThanOrEqualTo(0));
       expect(cardRect.right, lessThanOrEqualTo(viewport.width));
-      expect(cardRect.bottom, lessThan(resetRect.top));
+      expect(cardRect.bottom, lessThanOrEqualTo(viewport.height));
 
       final pivot = Offset(cardRect.center.dx, cardRect.top);
       final eyelet = hangingEyeletPoint(
@@ -101,29 +102,29 @@ void main() {
         key: const Key('shared-face'),
         color: Colors.deepOrange,
       );
+      final key = GlobalKey<HangingPreviewState>();
       await tester.pumpWidget(
         MaterialApp(
           home: SizedBox(
             width: 500,
             height: 500,
-            child: HangingPreview(face: face, grid: false),
+            child: HangingPreview(key: key, face: face, grid: false),
           ),
         ),
       );
       expect(find.byKey(const Key('shared-face')), findsOneWidget);
-      expect(find.text('Drag to swing'), findsOneWidget);
-      expect(find.byTooltip('Reset card swing'), findsOneWidget);
+      expect(find.text('Drag to swing'), findsNothing);
       await tester.pumpWidget(
         MaterialApp(
           home: SizedBox(
             width: 500,
             height: 500,
-            child: HangingPreview(face: face, grid: true),
+            child: HangingPreview(key: key, face: face, grid: true),
           ),
         ),
       );
       expect(find.byKey(const Key('shared-face')), findsOneWidget);
-      await tester.tap(find.byTooltip('Reset card swing'));
+      key.currentState!.reset();
       await tester.pump();
       expect(find.byKey(const Key('shared-face')), findsOneWidget);
     },
@@ -216,9 +217,11 @@ void main() {
     (tester) async {
       late ValueListenable<double> phase;
       var faceBuilds = 0;
+      final key = GlobalKey<HangingPreviewState>();
       await tester.pumpWidget(
         MaterialApp(
           home: HangingPreview(
+            key: key,
             face: const SizedBox(),
             grid: false,
             finishFace: (value) {
@@ -238,7 +241,7 @@ void main() {
       expect(phase.value, inInclusiveRange(0.01, 1));
       expect(faceBuilds, 1);
       await gesture.up();
-      await tester.tap(find.byTooltip('Reset card swing'));
+      key.currentState!.reset();
       await tester.pump();
       expect(phase.value, 0);
 
@@ -301,6 +304,7 @@ void main() {
   testWidgets('reduced motion renders a stationary labeled preview', (
     tester,
   ) async {
+    final semantics = tester.ensureSemantics();
     tester.platformDispatcher.accessibilityFeaturesTestValue =
         const FakeAccessibilityFeatures(disableAnimations: true);
     addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
@@ -316,7 +320,157 @@ void main() {
         ),
       ),
     );
-    expect(find.text('Still preview'), findsOneWidget);
+    expect(find.text('Still preview'), findsNothing);
+    expect(find.text('Drag to swing'), findsNothing);
+    expect(find.bySemanticsLabel('Still preview'), findsOneWidget);
     expect(find.byKey(const Key('face')), findsOneWidget);
+    semantics.dispose();
+  });
+
+  testWidgets('flip reveals back face and spin360 returns to starting face', (
+    tester,
+  ) async {
+    final key = GlobalKey<HangingPreviewState>();
+    final changes = <CardSide>[];
+    final side = ValueNotifier<CardSide>(CardSide.front);
+    addTearDown(side.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 500,
+          child: ValueListenableBuilder<CardSide>(
+            valueListenable: side,
+            builder: (context, currentSide, _) => HangingPreview(
+              key: key,
+              grid: false,
+              side: currentSide,
+              onSideChanged: (next) {
+                side.value = next;
+                changes.add(next);
+              },
+              face: const ColoredBox(
+                key: Key('hanging-front'),
+                color: Colors.white,
+                child: Text('FRONT'),
+              ),
+              backFace: const ColoredBox(
+                key: Key('hanging-back'),
+                color: Colors.black,
+                child: Text('BACK'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(find.byKey(const Key('hanging-front')), findsOneWidget);
+    expect(find.byKey(const Key('hanging-back')), findsNothing);
+
+    // Flip +π reveals real back face.
+    key.currentState!.flip();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('hanging-back')), findsOneWidget);
+    expect(find.byKey(const Key('hanging-front')), findsNothing);
+    expect(changes, [CardSide.back]);
+
+    // Spin 360° animates +2π and returns to back without changing side.
+    key.currentState!.spin360();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 475));
+    expect(find.byKey(const Key('hanging-front')), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('hanging-back')), findsOneWidget);
+    expect(changes, [CardSide.back]);
+
+    // Reset returns to flat front.
+    key.currentState!.reset();
+    await tester.pump();
+    expect(find.byKey(const Key('hanging-front')), findsOneWidget);
+    expect(changes, [CardSide.back, CardSide.front]);
+  });
+
+  testWidgets('cord eyelet stays invariant under flipYaw rotation', (
+    tester,
+  ) async {
+    const pivot = Offset(250, 120);
+    final base = hangingEyeletPoint(
+      pivot: pivot,
+      transform: hangingCardTransform(
+        cardWidth: 300,
+        swing: 0,
+        angle: 0,
+        tilt: 0,
+        reduceMotion: true,
+        frontView: true,
+        flipYaw: 0,
+      ),
+    );
+    for (final yaw in [math.pi / 4, math.pi / 2, math.pi, math.pi * 2]) {
+      final rotated = hangingEyeletPoint(
+        pivot: pivot,
+        transform: hangingCardTransform(
+          cardWidth: 300,
+          swing: 0,
+          angle: 0,
+          tilt: 0,
+          reduceMotion: true,
+          frontView: true,
+          flipYaw: yaw,
+        ),
+      );
+      expect(rotated.dx, closeTo(base.dx, 1e-6));
+      expect(rotated.dy, closeTo(base.dy, 1e-6));
+    }
+  });
+
+  testWidgets('zoom scales hanging card cleanly without overflow at 150%', (
+    tester,
+  ) async {
+    Widget host(double zoom) => MaterialApp(
+      home: SizedBox(
+        width: 500,
+        height: 500,
+        child: HangingPreview(face: const SizedBox(), grid: false, zoom: zoom),
+      ),
+    );
+    await tester.pumpWidget(host(1.0));
+    final card = find.byKey(const Key('hanging-card'));
+    final baseW = tester.getSize(card).width;
+    await tester.pumpWidget(host(0.3));
+    expect(tester.getSize(card).width, closeTo(baseW * 0.3, 0.5));
+    await tester.pumpWidget(host(1.5));
+    expect(tester.getSize(card).width, closeTo(baseW * 1.5, 0.5));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('reduced motion snaps flip and skips spin360', (tester) async {
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    final key = GlobalKey<HangingPreviewState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 500,
+          height: 500,
+          child: HangingPreview(
+            key: key,
+            grid: false,
+            face: const SizedBox(key: Key('front')),
+            backFace: const SizedBox(key: Key('back')),
+          ),
+        ),
+      ),
+    );
+    expect(find.byKey(const Key('front')), findsOneWidget);
+    key.currentState!.flip();
+    await tester.pump();
+    expect(find.byKey(const Key('back')), findsOneWidget);
+
+    key.currentState!.spin360();
+    await tester.pump(const Duration(milliseconds: 475));
+    expect(find.byKey(const Key('back')), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }
