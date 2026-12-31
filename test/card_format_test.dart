@@ -278,7 +278,10 @@ void main() {
     tester,
   ) async {
     final original = CardDesign.sample();
-    final initialSnapshot = DesignSnapshot(design: original, images: {}).encode();
+    final initialSnapshot = DesignSnapshot(
+      design: original,
+      images: {},
+    ).encode();
     final initial = jsonDecode(initialSnapshot) as Map<String, dynamic>;
     final store = MemoryCardStore(initialSnapshot);
     await open(tester, store: store);

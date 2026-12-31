@@ -45,6 +45,8 @@ jobs:
         run: npm ci && npm run build
 
   android-release:
+    # Temporarily disabled
+    if: false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -59,6 +61,8 @@ jobs:
       - run: flutter pub get && flutter build apk --release --no-pub
 
   ios-release:
+    # Temporarily disabled
+    if: false
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4

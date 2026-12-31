@@ -535,9 +535,8 @@ void main() {
         provider: ResizeImage(MemoryImage(bytes), width: 1),
         aspect: 1.0,
       );
-      final store = MemoryCardStore(
-        _snapshot('Saved', 'saved-id', image: true),
-      )..records[_second] = _snapshot('Second', _second);
+      final store = MemoryCardStore(_snapshot('Saved', 'saved-id', image: true))
+        ..records[_second] = _snapshot('Second', _second);
       final collection = CardCollection(
         store,
         decodeImage: (_) {
@@ -669,54 +668,51 @@ void main() {
     },
   );
 
-  test(
-    'management persists oversized QR snapshots for repair',
-    () async {
-      final sample = CardDesign.sample();
-      final source = DesignSnapshot(
-        design: CardDesign(
-          sample.layers,
-          backLayers: const [
-            CardLayer(
-              id: 'contact-qr',
-              kind: LayerKind.qr,
-              x: 10,
-              y: 10,
-              width: 80,
-              height: 80,
-              qrMode: QrContentMode.contact,
-            ),
-          ],
-          contactId: 'saved-id',
-        ),
-        images: const {},
-        projectName: 'Oversized contact',
-      ).encode();
-      final json = jsonDecode(source) as Map<String, dynamic>;
-      final layers = json['layers'] as List;
-      (layers.singleWhere((layer) => (layer as Map)['kind'] == 'role')
-              as Map)['text'] =
-          'R' * 2400;
-      final original = DesignSnapshot.decode(jsonEncode(json));
-      final store = MemoryCardStore()
-        ..records[defaultTestCardKey] = jsonEncode(json);
-      final collection = CardCollection(store);
-      addTearDown(collection.dispose);
-      await collection.load();
+  test('management persists oversized QR snapshots for repair', () async {
+    final sample = CardDesign.sample();
+    final source = DesignSnapshot(
+      design: CardDesign(
+        sample.layers,
+        backLayers: const [
+          CardLayer(
+            id: 'contact-qr',
+            kind: LayerKind.qr,
+            x: 10,
+            y: 10,
+            width: 80,
+            height: 80,
+            qrMode: QrContentMode.contact,
+          ),
+        ],
+        contactId: 'saved-id',
+      ),
+      images: const {},
+      projectName: 'Oversized contact',
+    ).encode();
+    final json = jsonDecode(source) as Map<String, dynamic>;
+    final layers = json['layers'] as List;
+    (layers.singleWhere((layer) => (layer as Map)['kind'] == 'role')
+            as Map)['text'] =
+        'R' * 2400;
+    final original = DesignSnapshot.decode(jsonEncode(json));
+    final store = MemoryCardStore()
+      ..records[defaultTestCardKey] = jsonEncode(json);
+    final collection = CardCollection(store);
+    addTearDown(collection.dispose);
+    await collection.load();
 
-      await collection.rename(defaultTestCardKey, 'Renamed project');
-      final renamed = DesignSnapshot.decode(store.records[defaultTestCardKey]!);
-      expect(renamed.projectName, 'Renamed project');
-      expect(renamed.design.contactId, original.design.contactId);
-      expect(renamed.design.validateQrPayloads(), hasLength(1));
+    await collection.rename(defaultTestCardKey, 'Renamed project');
+    final renamed = DesignSnapshot.decode(store.records[defaultTestCardKey]!);
+    expect(renamed.projectName, 'Renamed project');
+    expect(renamed.design.contactId, original.design.contactId);
+    expect(renamed.design.validateQrPayloads(), hasLength(1));
 
-      final copyKey = await collection.duplicate(defaultTestCardKey);
-      final copy = DesignSnapshot.decode(store.records[copyKey]!);
-      expect(copy.projectName, 'Copy of Renamed project');
-      expect(copy.design.contactId, isNot(renamed.design.contactId));
-      expect(copy.design.validateQrPayloads(), hasLength(1));
-    },
-  );
+    final copyKey = await collection.duplicate(defaultTestCardKey);
+    final copy = DesignSnapshot.decode(store.records[copyKey]!);
+    expect(copy.projectName, 'Copy of Renamed project');
+    expect(copy.design.contactId, isNot(renamed.design.contactId));
+    expect(copy.design.validateQrPayloads(), hasLength(1));
+  });
 
   test(
     'delete removes only the requested record and clears active final card',
