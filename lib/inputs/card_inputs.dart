@@ -327,6 +327,19 @@ pickCardImage() async {
       'Image changed or exceeded the 50 MB limit while reading.',
     );
   }
+  return importCardImageBytes(bytes);
+}
+
+/// Validates raw PNG or JPEG [bytes] from a local file picker or drag-and-drop
+/// source and returns its bounded provider.
+///
+/// Throws [OversizedCardImageException] when a valid image exceeds 8 MiB (up
+/// to 50 MiB), or [FormatException] for empty, oversized, or unsupported files.
+Future<({Uint8List bytes, ResizeImage provider, double aspect})>
+importCardImageBytes(Uint8List bytes) async {
+  if (bytes.isEmpty || bytes.length > maxSourceCardImageBytes) {
+    throw const FormatException('Image must be between 1 byte and 50 MB.');
+  }
   _imageDimensions(bytes);
   if (bytes.length > maxCardImageBytes) {
     throw OversizedCardImageException(bytes: bytes);

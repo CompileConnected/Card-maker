@@ -57,3 +57,4 @@ android/key.properties
 ios/Flutter/Signing.xcconfig
 ios/**/ExportOptions.plist
 .env*
+.vercel

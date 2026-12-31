@@ -1,0 +1,25 @@
+# Heavy caches and non-web artifacts
+.git
+.dart_tool
+.idea
+.fvm
+.env*
+.vercel
+.DS_Store
+*.log
+coverage
+**/node_modules
+**/.dart_tool
+
+# Only include the built web output from build/
+build/*
+!build/web
+
+# Not needed for static web + serverless proxy deploy
+android
+ios
+docs
+test
+workflow
+examples
+packages

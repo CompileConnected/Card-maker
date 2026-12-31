@@ -3,13 +3,18 @@ import 'dart:math' as math;
 
 import 'package:card_core/card_core.dart';
 import 'package:card_studio/card_studio.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../card_face.dart';
+import '../inputs/card_inputs.dart'
+    show OversizedCardImageException, maxSourceCardImageBytes;
+import '../inputs/image_drop.dart';
 import '../preview/qr_layer_view.dart';
 import '../theme/studio_dialog.dart';
 import '../theme/studio_theme.dart';
+import 'editor_shortcuts.dart';
 import 'selection.dart';
 import 'style_panel.dart';
 import 'widgets/dialogs/add_image_dialog.dart';
@@ -23,6 +28,7 @@ class CardEditor extends StatefulWidget {
     required this.images,
     required this.pickImage,
     this.pickImageFromUrl,
+    this.importImageBytes,
     this.compressImage,
     required this.pickFont,
     required this.selectedId,
@@ -41,6 +47,8 @@ class CardEditor extends StatefulWidget {
   final Future<({String id, double aspect})?> Function() pickImage;
   final Future<({String id, double aspect})?> Function(Uri uri)?
   pickImageFromUrl;
+  final Future<({String id, double aspect})?> Function(Uint8List bytes)?
+  importImageBytes;
   final Future<({String id, double aspect, String? feedback})?> Function(
     Uint8List bytes,
   )?
@@ -68,6 +76,7 @@ class CardEditorState extends State<CardEditor> {
   bool _committed = false;
   bool _showGrid = true;
   bool _showSafeZone = false;
+  bool _isDraggingImage = false;
   double _zoom = 1.0;
   String? _imageFeedback;
   String? _qrFeedback;
@@ -610,6 +619,7 @@ class CardEditorState extends State<CardEditor> {
         }
         return loader(uri);
       },
+      onImportBytes: widget.importImageBytes,
       onCompress: widget.compressImage,
     );
     if (!mounted ||
@@ -752,6 +762,7 @@ class CardEditorState extends State<CardEditor> {
         }
         return loader(uri);
       },
+      onImportBytes: widget.importImageBytes,
       onCompress: widget.compressImage,
     );
     if (!mounted ||
@@ -761,6 +772,10 @@ class CardEditorState extends State<CardEditor> {
         widget.side != sourceSide) {
       return;
     }
+    _addImageLayer(asset);
+  }
+
+  void _addImageLayer(({String id, double aspect, String? feedback}) asset) {
     final (id: id, aspect: aspect, feedback: feedback) = asset;
     final width = math.min(_design.width * .34, _design.height * .42 * aspect);
     final height = width / aspect;
@@ -776,6 +791,68 @@ class CardEditorState extends State<CardEditor> {
     _commit(_design.addOn(widget.side, layer));
     widget.onSelect(layer.id);
     showImageFeedback(feedback ?? 'Image added to card.');
+  }
+
+  Future<void> _handleDroppedImage(DroppedImageFile file) async {
+    final importBytes = widget.importImageBytes;
+    if (importBytes == null) return;
+    final sourceDesign = _design;
+    final sourceSelection = widget.selectedId;
+    final sourceSide = widget.side;
+    showQrFeedback(null);
+    showImageFeedback(null);
+    if (file.byteLength <= 0 || file.byteLength > maxSourceCardImageBytes) {
+      showImageFeedback('Image must be between 1 byte and 50 MB.');
+      return;
+    }
+    try {
+      final bytes = await file.readBytes();
+      final result = await importBytes(bytes);
+      if (!mounted ||
+          result == null ||
+          !identical(_design, sourceDesign) ||
+          widget.selectedId != sourceSelection ||
+          widget.side != sourceSide) {
+        return;
+      }
+      _addImageLayer((id: result.id, aspect: result.aspect, feedback: null));
+    } on OversizedCardImageException catch (oversized) {
+      if (!mounted ||
+          !identical(_design, sourceDesign) ||
+          widget.side != sourceSide) {
+        return;
+      }
+      final compressed = await showAddImageDialog(
+        context,
+        onPickLocal: widget.pickImage,
+        onPickUrl: (uri) async {
+          final loader = widget.pickImageFromUrl;
+          if (loader == null) {
+            throw const FormatException(
+              'Loading images from a URL is not available here.',
+            );
+          }
+          return loader(uri);
+        },
+        onImportBytes: widget.importImageBytes,
+        onCompress: widget.compressImage,
+        initialOversized: oversized,
+      );
+      if (!mounted ||
+          compressed == null ||
+          !identical(_design, sourceDesign) ||
+          widget.selectedId != sourceSelection ||
+          widget.side != sourceSide) {
+        return;
+      }
+      _addImageLayer(compressed);
+    } on FormatException catch (error) {
+      if (!mounted) return;
+      showImageFeedback(error.message);
+    } catch (_) {
+      if (!mounted) return;
+      showImageFeedback('Choose a valid PNG or JPEG image.');
+    }
   }
 
   Future<void> _chooseFont() async {
@@ -799,65 +876,89 @@ class CardEditorState extends State<CardEditor> {
 
   @override
   Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, box) {
-        final largeText = StudioBreakpoints.isLargeText(context);
-        final wide = box.maxWidth >= StudioBreakpoints.editorWide && !largeText;
-        final medium =
-            !wide &&
-            box.maxWidth >= StudioBreakpoints.editorMedium &&
-            !largeText;
-        final phone = !wide && !medium;
-        final showStyle = phone && _styleOpen && _selected != null;
-        return DecoratedBox(
-          decoration: const BoxDecoration(color: StudioColors.canvas),
-          child: wide
-              ? _desktopCanvas()
-              : medium
-              ? _mediumStudio(box.maxHeight)
-              : Column(
-                  children: [
-                    Expanded(child: _canvas(mobile: !showStyle)),
-                    if (showStyle)
-                      _phoneStyles(_selected!, box.maxHeight * .57)
-                    else ...[
-                      if (box.maxHeight > 240)
-                        ConstrainedBox(
-                          constraints: BoxConstraints(
-                            maxHeight: _colorPickerOpen
-                                ? math.min(280.0, box.maxHeight * .42)
-                                : math.min(220.0, box.maxHeight * .36),
-                          ),
-                          child: SingleChildScrollView(
-                            child: CardColorPanel(
-                              key: ValueKey(widget.side),
-                              compact: true,
-                              color: _design.colorFor(widget.side),
-                              onPreview: _previewCardColor,
-                              onColor: _commitCardColor,
-                              backgroundImage: _activeBackgroundImage,
-                              onPickBackgroundImage: _pickBackgroundImage,
-                              onRemoveBackgroundImage: _removeBackgroundImage,
-                              onPickerExpandedChanged: (expanded) =>
-                                  setState(() => _colorPickerOpen = expanded),
-                            ),
-                          ),
-                        ),
-                      _mobileToolbar(
-                        // Keep the 48px touch targets while fitting a
-                        // keyboard-inset height too small for the full bar.
-                        height: _imageFeedback != null || _qrFeedback != null
-                            ? 110
-                            : math.min(
-                                66.0,
-                                math.max(48.0, box.maxHeight * .25),
-                              ),
-                      ),
-                    ],
-                  ],
-                ),
-        );
+    return ImageDropZone(
+      enabled: widget.importImageBytes != null,
+      onDragOverChanged: (over) {
+        if (mounted && _isDraggingImage != over) {
+          setState(() => _isDraggingImage = over);
+        }
       },
+      onFileDropped: _handleDroppedImage,
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: LayoutBuilder(
+              builder: (context, box) {
+                final largeText = StudioBreakpoints.isLargeText(context);
+                final wide =
+                    box.maxWidth >= StudioBreakpoints.editorWide && !largeText;
+                final medium =
+                    !wide &&
+                    box.maxWidth >= StudioBreakpoints.editorMedium &&
+                    !largeText;
+                final phone = !wide && !medium;
+                final showStyle = phone && _styleOpen && _selected != null;
+                return DecoratedBox(
+                  decoration: const BoxDecoration(color: StudioColors.canvas),
+                  child: wide
+                      ? _desktopCanvas()
+                      : medium
+                      ? _mediumStudio(box.maxHeight)
+                      : Column(
+                          children: [
+                            Expanded(child: _canvas(mobile: !showStyle)),
+                            if (showStyle)
+                              _phoneStyles(_selected!, box.maxHeight * .57)
+                            else ...[
+                              if (box.maxHeight > 240)
+                                ConstrainedBox(
+                                  constraints: BoxConstraints(
+                                    maxHeight: _colorPickerOpen
+                                        ? math.min(280.0, box.maxHeight * .42)
+                                        : math.min(220.0, box.maxHeight * .36),
+                                  ),
+                                  child: SingleChildScrollView(
+                                    child: CardColorPanel(
+                                      key: ValueKey(widget.side),
+                                      compact: true,
+                                      color: _design.colorFor(widget.side),
+                                      onPreview: _previewCardColor,
+                                      onColor: _commitCardColor,
+                                      backgroundImage: _activeBackgroundImage,
+                                      onPickBackgroundImage:
+                                          _pickBackgroundImage,
+                                      onRemoveBackgroundImage:
+                                          _removeBackgroundImage,
+                                      onPickerExpandedChanged: (expanded) =>
+                                          setState(
+                                            () => _colorPickerOpen = expanded,
+                                          ),
+                                    ),
+                                  ),
+                                ),
+                              _mobileToolbar(
+                                // Keep the 48px touch targets while fitting a
+                                // keyboard-inset height too small for the full bar.
+                                height:
+                                    _imageFeedback != null ||
+                                        _qrFeedback != null
+                                    ? 110
+                                    : math.min(
+                                        66.0,
+                                        math.max(48.0, box.maxHeight * .25),
+                                      ),
+                              ),
+                            ],
+                          ],
+                        ),
+                );
+              },
+            ),
+          ),
+          if (_isDraggingImage)
+            const Positioned.fill(child: _EditorDropOverlay()),
+        ],
+      ),
     );
   }
 
@@ -1243,13 +1344,13 @@ class CardEditorState extends State<CardEditor> {
                     ),
                   ],
                   IconButton(
-                    tooltip: 'Undo',
+                    tooltip: undoTooltipLabel(defaultTargetPlatform),
                     visualDensity: VisualDensity.compact,
                     onPressed: widget.onUndo,
                     icon: const Icon(Icons.undo_rounded, size: 18),
                   ),
                   IconButton(
-                    tooltip: 'Redo',
+                    tooltip: redoTooltipLabel(defaultTargetPlatform),
                     visualDensity: VisualDensity.compact,
                     onPressed: widget.onRedo,
                     icon: const Icon(Icons.redo_rounded, size: 18),
@@ -1638,93 +1739,94 @@ class CardEditorState extends State<CardEditor> {
     ),
   );
 
-  Widget _layerList() => ReorderableListView.builder(
-    buildDefaultDragHandles: false,
-    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-    itemCount: _design.layersFor(widget.side).length,
-    itemBuilder: (context, i) {
-      final layer = _design.layersFor(widget.side)[i];
-      final selected = layer.id == widget.selectedId;
-      return ListTile(
-        key: ValueKey(layer.id),
-        dense: true,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(StudioMetrics.radiusMd),
-        ),
-        selected: selected,
-        selectedTileColor: StudioColors.selectedSurface,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-        leading: Container(
-          width: 26,
-          height: 26,
-          decoration: BoxDecoration(
-            color: selected ? StudioColors.ink : StudioColors.surfaceSubtle,
-            borderRadius: BorderRadius.circular(6),
+  Widget _layerList() {
+    final layers = _design.layersFor(widget.side);
+    return ReorderableListView.builder(
+      buildDefaultDragHandles: false,
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      itemCount: layers.length,
+      itemBuilder: (context, i) {
+        // Show frontmost (topmost on canvas) layer at the top of the list,
+        // matching Figma/Photoshop stacking order while keeping stored order
+        // (back-to-front paint order) unchanged.
+        final layer = layers[layers.length - 1 - i];
+        final selected = layer.id == widget.selectedId;
+        return ListTile(
+          key: ValueKey(layer.id),
+          dense: true,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(StudioMetrics.radiusMd),
           ),
-          child: Icon(
-            _iconFor(layer.kind),
-            size: 14,
-            color: selected ? Colors.white : StudioColors.textSecondary,
-          ),
-        ),
-        title: Text(
-          layer.text.isEmpty ? layer.kind.name : layer.text,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            fontSize: 12.5,
-            fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-            color: layer.hidden
-                ? StudioColors.textDisabled
-                : StudioColors.textPrimary,
-          ),
-        ),
-        onTap: () => widget.onSelect(layer.id),
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            IconButton(
-              tooltip: layer.hidden ? 'Show on card' : 'Hide on card',
-              visualDensity: VisualDensity.compact,
-              constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-              padding: EdgeInsets.zero,
-              icon: Icon(
-                layer.hidden
-                    ? Icons.visibility_off_outlined
-                    : Icons.visibility_outlined,
-                size: 15,
-                color: StudioColors.textMuted,
-              ),
-              onPressed: () => _setHidden(layer, !layer.hidden),
+          selected: selected,
+          selectedTileColor: StudioColors.selectedSurface,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+          leading: Container(
+            width: 26,
+            height: 26,
+            decoration: BoxDecoration(
+              color: selected ? StudioColors.ink : StudioColors.surfaceSubtle,
+              borderRadius: BorderRadius.circular(6),
             ),
-            ReorderableDragStartListener(
-              index: i,
-              child: const Padding(
-                padding: EdgeInsets.all(4),
-                child: Icon(
-                  Icons.drag_indicator,
-                  size: 16,
-                  color: StudioColors.textDisabled,
+            child: Icon(
+              _iconFor(layer.kind),
+              size: 14,
+              color: selected ? Colors.white : StudioColors.textSecondary,
+            ),
+          ),
+          title: Text(
+            layer.text.isEmpty ? layer.kind.name : layer.text,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+              color: layer.hidden
+                  ? StudioColors.textDisabled
+                  : StudioColors.textPrimary,
+            ),
+          ),
+          onTap: () => widget.onSelect(layer.id),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              IconButton(
+                tooltip: layer.hidden ? 'Show on card' : 'Hide on card',
+                visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                padding: EdgeInsets.zero,
+                icon: Icon(
+                  layer.hidden
+                      ? Icons.visibility_off_outlined
+                      : Icons.visibility_outlined,
+                  size: 15,
+                  color: StudioColors.textMuted,
+                ),
+                onPressed: () => _setHidden(layer, !layer.hidden),
+              ),
+              ReorderableDragStartListener(
+                index: i,
+                child: const Padding(
+                  padding: EdgeInsets.all(4),
+                  child: Icon(
+                    Icons.drag_indicator,
+                    size: 16,
+                    color: StudioColors.textDisabled,
+                  ),
                 ),
               ),
-            ),
-          ],
-        ),
-      );
-    },
-    onReorderItem: (from, to) {
-      final delta = to - from;
-      if (delta != 0) {
-        _commit(
-          _design.reorderOn(
-            widget.side,
-            _design.layersFor(widget.side)[from].id,
-            delta,
+            ],
           ),
         );
-      }
-    },
-  );
+      },
+      onReorderItem: (from, to) {
+        final delta = from - to;
+        if (delta != 0) {
+          final layerIndex = layers.length - 1 - from;
+          _commit(_design.reorderOn(widget.side, layers[layerIndex].id, delta));
+        }
+      },
+    );
+  }
 
   Widget _mobileToolbar({double height = 66}) {
     final feedback = _imageFeedback ?? _qrFeedback;
@@ -1980,4 +2082,68 @@ class _SafeZonePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+class _EditorDropOverlay extends StatelessWidget {
+  const _EditorDropOverlay();
+
+  @override
+  Widget build(BuildContext context) {
+    return IgnorePointer(
+      child: ColoredBox(
+        key: const ValueKey('editor-drop-overlay'),
+        color: const Color(0xd9f4f5f7),
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(StudioMetrics.radiusXl),
+              border: Border.all(color: StudioColors.ink, width: 2),
+              color: const Color(0xebffffff),
+            ),
+            child: Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 52,
+                    height: 52,
+                    decoration: BoxDecoration(
+                      color: StudioColors.surfaceSubtle,
+                      borderRadius: BorderRadius.circular(
+                        StudioMetrics.radiusLg,
+                      ),
+                      border: Border.all(color: StudioColors.borderStrong),
+                    ),
+                    child: const Icon(
+                      Icons.add_photo_alternate_outlined,
+                      size: 26,
+                      color: StudioColors.ink,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  const Text(
+                    'Drop image to add to card',
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                      color: StudioColors.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  const Text(
+                    'PNG or JPEG · up to 8 MB (or compress)',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: StudioColors.textMuted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }

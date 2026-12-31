@@ -7,6 +7,7 @@ import 'card_face.dart';
 import 'collection/card_collection.dart';
 import 'collection/card_collection_picker.dart';
 import 'editor/card_editor.dart';
+import 'editor/editor_shortcuts.dart';
 import 'editor/editor_view_model.dart';
 import 'editor/widgets/dialogs/card_size_dialog.dart';
 import 'editor/widgets/editor_controls.dart';
@@ -315,10 +316,12 @@ class _CardSessionState extends State<_CardSession> {
   void initState() {
     super.initState();
     _projectNameController = TextEditingController(text: _projectName);
+    HardwareKeyboard.instance.addHandler(_handleGlobalKeyEvent);
   }
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_handleGlobalKeyEvent);
     _viewModel.dispose();
     _projectNameController.dispose();
     _errorFocus.dispose();
@@ -548,6 +551,19 @@ class _CardSessionState extends State<_CardSession> {
     });
   }
 
+  ({String id, double aspect}) _registerAsset(
+    Uint8List bytes,
+    ResizeImage provider,
+    double aspect,
+  ) {
+    String id;
+    do {
+      id = 'asset-${_imageNumber++}';
+    } while (_assets.containsKey(id));
+    _assets[id] = (bytes: bytes, provider: provider);
+    return (id: id, aspect: aspect);
+  }
+
   Future<({String id, double aspect})?> _image() async {
     _editorKey.currentState?.showImageFeedback(null);
     final request = ++_request;
@@ -555,12 +571,7 @@ class _CardSessionState extends State<_CardSession> {
       final image = await pickCardImage();
       if (!mounted || request != _request || image == null) return null;
       _editorKey.currentState?.showImageFeedback(null);
-      String id;
-      do {
-        id = 'asset-${_imageNumber++}';
-      } while (_assets.containsKey(id));
-      _assets[id] = (bytes: image.bytes, provider: image.provider);
-      return (id: id, aspect: image.aspect);
+      return _registerAsset(image.bytes, image.provider, image.aspect);
     } on OversizedCardImageException {
       rethrow;
     } catch (_) {
@@ -579,12 +590,18 @@ class _CardSessionState extends State<_CardSession> {
     final image = await pickCardImageFromUrl(uri);
     if (!mounted || request != _request) return null;
     _editorKey.currentState?.showImageFeedback(null);
-    String id;
-    do {
-      id = 'asset-${_imageNumber++}';
-    } while (_assets.containsKey(id));
-    _assets[id] = (bytes: image.bytes, provider: image.provider);
-    return (id: id, aspect: image.aspect);
+    return _registerAsset(image.bytes, image.provider, image.aspect);
+  }
+
+  Future<({String id, double aspect})?> _storeImageBytes(
+    Uint8List bytes,
+  ) async {
+    _editorKey.currentState?.showImageFeedback(null);
+    final request = ++_request;
+    final image = await importCardImageBytes(bytes);
+    if (!mounted || request != _request) return null;
+    _editorKey.currentState?.showImageFeedback(null);
+    return _registerAsset(image.bytes, image.provider, image.aspect);
   }
 
   Future<({String id, double aspect, String? feedback})?>
@@ -593,16 +610,12 @@ class _CardSessionState extends State<_CardSession> {
     final request = ++_request;
     final image = await compressAndDecodeCardImage(bytes);
     if (!mounted || request != _request) return null;
-    String id;
-    do {
-      id = 'asset-${_imageNumber++}';
-    } while (_assets.containsKey(id));
-    _assets[id] = (bytes: image.bytes, provider: image.provider);
+    final asset = _registerAsset(image.bytes, image.provider, image.aspect);
     final before = formatImageSize(image.originalBytes);
     final after = formatImageSize(image.compressedBytes);
     return (
-      id: id,
-      aspect: image.aspect,
+      id: asset.id,
+      aspect: asset.aspect,
       feedback: 'Image compressed ($before → $after) and added to card.',
     );
   }
@@ -622,21 +635,47 @@ class _CardSessionState extends State<_CardSession> {
     return mounted && request == _request ? result : null;
   }
 
+  bool _isEditingText() =>
+      FocusManager.instance.primaryFocus?.context
+          ?.findAncestorWidgetOfExactType<EditableText>() !=
+      null;
+
+  bool _handleGlobalKeyEvent(KeyEvent event) {
+    if (!mounted ||
+        _viewModel.saving ||
+        _viewModel.mode != EditorMode.edit ||
+        _isEditingText()) {
+      return false;
+    }
+    if (ModalRoute.of(context)?.isCurrent != true) return false;
+    final keys = HardwareKeyboard.instance;
+    final redo = matchUndoRedoShortcut(
+      event,
+      platform: defaultTargetPlatform,
+      isMetaPressed: keys.isMetaPressed,
+      isControlPressed: keys.isControlPressed,
+      isShiftPressed: keys.isShiftPressed,
+      isAltPressed: keys.isAltPressed,
+    );
+    if (redo == null) return false;
+    _restore(redo: redo);
+    return true;
+  }
+
   KeyEventResult _shortcut(FocusNode node, KeyEvent event) {
-    if (_viewModel.saving ||
-        event is KeyUpEvent ||
-        FocusManager.instance.primaryFocus?.context
-                ?.findAncestorWidgetOfExactType<EditableText>() !=
-            null) {
+    if (_viewModel.saving || event is KeyUpEvent || _isEditingText()) {
       return KeyEventResult.ignored;
     }
     final key = event.logicalKey;
     final keys = HardwareKeyboard.instance;
-    final command = keys.isMetaPressed || keys.isControlPressed;
+    final command = isPrimaryCommandPressed(
+      platform: defaultTargetPlatform,
+      isMetaPressed: keys.isMetaPressed,
+      isControlPressed: keys.isControlPressed,
+      isAltPressed: keys.isAltPressed,
+    );
     final layer = _design.findOn(_side, _selection ?? '');
-    if (command && key == LogicalKeyboardKey.keyZ) {
-      _restore(redo: keys.isShiftPressed);
-    } else if (key == LogicalKeyboardKey.escape) {
+    if (key == LogicalKeyboardKey.escape) {
       _select(null);
     } else if (key == LogicalKeyboardKey.bracketRight ||
         key == LogicalKeyboardKey.bracketLeft) {
@@ -1054,6 +1093,7 @@ class _CardSessionState extends State<_CardSession> {
                             },
                             pickImage: _image,
                             pickImageFromUrl: _imageFromUrl,
+                            importImageBytes: _storeImageBytes,
                             compressImage: _compressAndStoreImage,
                             pickFont: _font,
                             selectedId: _selection,
